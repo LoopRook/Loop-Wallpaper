@@ -25,8 +25,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.android.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.maocide.undeadwallpaper.model.BufferConfig
 import org.maocide.undeadwallpaper.model.PlaybackMode
 import org.maocide.undeadwallpaper.utils.FileLogger
@@ -304,5 +308,26 @@ class WallpaperPlayer(
 
     fun releaseAsync() = playbackScope.launch {
         release()
+    }
+
+    /**
+     * Releases any live ExoPlayer instance on the playback thread and shuts down the
+     * dedicated [HandlerThread] so destroyed engines do not leak threads.
+     */
+    fun destroy() {
+        try {
+            runBlocking {
+                withTimeoutOrNull(300L) {
+                    withContext(playbackDispatcher) {
+                        release()
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            // Best-effort shutdown
+        } finally {
+            playbackScope.cancel()
+            playbackThread.quitSafely()
+        }
     }
 }

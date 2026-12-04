@@ -4,6 +4,7 @@ import org.maocide.undeadwallpaper.R
 import org.maocide.undeadwallpaper.BuildConfig
 
 import org.maocide.undeadwallpaper.model.RecentFile
+import org.maocide.undeadwallpaper.model.WallpaperTarget
 import org.maocide.undeadwallpaper.event.WallpaperEvent
 import org.maocide.undeadwallpaper.event.WallpaperEventBus
 
@@ -304,7 +305,7 @@ class VideoFileManager(
             }
 
             // Pagination Clean-up
-            val playlistManager = PlaylistManager(context, preferencesManager)
+            val playlistManager = PlaylistManager(context, preferencesManager, videosDirectoryName)
             val collapseOccurred = playlistManager.collapseEmptyPages(cleanSettings)
 
             // Save & Notify if needed
@@ -346,7 +347,7 @@ class VideoFileManager(
             val (_, cleanSettings) = performGarbageCollection(physicalFiles, migratedSettings)
 
             // 3. Pagination Clean-up
-            val playlistManager = PlaylistManager(context, preferencesManager)
+            val playlistManager = PlaylistManager(context, preferencesManager, videosDirectoryName)
             val collapseOccurred = playlistManager.collapseEmptyPages(cleanSettings)
 
             // 4. Save & Notify if changed
@@ -406,14 +407,17 @@ class VideoFileManager(
                             )
                         )
 
-                        // Keep the active and anchor video in sync
-                        val activeUri = preferencesManager.getActiveVideoUri()
-                        if (activeUri != null && android.net.Uri.parse(activeUri).lastPathSegment == originalName) {
-                            preferencesManager.saveActiveVideoUri(android.net.Uri.fromFile(newFile).toString())
-                        }
-                        val anchorUri = preferencesManager.getAnchorVideoUri()
-                        if (anchorUri != null && android.net.Uri.parse(anchorUri).lastPathSegment == originalName) {
-                            preferencesManager.saveAnchorVideoUri(android.net.Uri.fromFile(newFile).toString())
+                        // Keep Home and Lock active and anchor URIs in sync
+                        val newUriStr = android.net.Uri.fromFile(newFile).toString()
+                        for (target in WallpaperTarget.entries) {
+                            val activeUri = preferencesManager.getActiveVideoUri(target)
+                            if (activeUri != null && android.net.Uri.parse(activeUri).lastPathSegment == originalName) {
+                                preferencesManager.saveActiveVideoUri(newUriStr, target)
+                            }
+                            val anchorUri = preferencesManager.getAnchorVideoUri(target)
+                            if (anchorUri != null && android.net.Uri.parse(anchorUri).lastPathSegment == originalName) {
+                                preferencesManager.saveAnchorVideoUri(newUriStr, target)
+                            }
                         }
                     } else {
                         updatedSettings.add(setting.copy(expectedFileSize = file.length(), displayName = originalName))

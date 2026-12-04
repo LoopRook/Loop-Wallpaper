@@ -2,6 +2,7 @@ package org.maocide.undeadwallpaper.data
 
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import org.maocide.undeadwallpaper.model.WallpaperTarget
 import java.util.Base64
 import java.security.KeyStore
 import java.security.MessageDigest
@@ -46,6 +47,7 @@ class ConfigChecksumHelper(
     companion object {
         const val ALIAS = "undead_config_crc_v1"
         const val KEY_CONFIG_CRC = "config_crc"
+        const val KEY_LOCK_CONFIG_CRC = "lock_config_crc"
     }
 
     fun hasHardwareKey(): Boolean {
@@ -60,11 +62,7 @@ class ConfigChecksumHelper(
 
     fun computeChecksum(playlistJson: String?, activeUri: String?): String {
         val payload = "v1|uri=${activeUri.orEmpty()}|playlist=${playlistJson.orEmpty()}"
-        val key = provider.getKey(ALIAS) ?: throw IllegalStateException("Key not found")
-        val mac = Mac.getInstance("HmacSHA256")
-        mac.init(key)
-        val hash = mac.doFinal(payload.toByteArray(Charsets.UTF_8))
-        return Base64.getEncoder().encodeToString(hash)
+        return computeHmac(payload)
     }
 
     fun verifyChecksum(playlistJson: String?, activeUri: String?, storedChecksum: String?): Boolean {
@@ -78,5 +76,45 @@ class ConfigChecksumHelper(
         } catch (_: Exception) {
             false
         }
+    }
+
+    fun computeChecksumForTarget(
+        playlistJson: String?,
+        activeUri: String?,
+        target: WallpaperTarget
+    ): String {
+        return when (target) {
+            WallpaperTarget.HOME -> computeChecksum(playlistJson, activeUri)
+            WallpaperTarget.LOCK -> {
+                val payload = "v1|lock|uri=${activeUri.orEmpty()}|playlist=${playlistJson.orEmpty()}"
+                computeHmac(payload)
+            }
+        }
+    }
+
+    fun verifyChecksumForTarget(
+        playlistJson: String?,
+        activeUri: String?,
+        storedChecksum: String?,
+        target: WallpaperTarget
+    ): Boolean {
+        if (storedChecksum == null) return false
+        return try {
+            val computed = computeChecksumForTarget(playlistJson, activeUri, target)
+            MessageDigest.isEqual(
+                computed.toByteArray(Charsets.UTF_8),
+                storedChecksum.toByteArray(Charsets.UTF_8)
+            )
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun computeHmac(payload: String): String {
+        val key = provider.getKey(ALIAS) ?: throw IllegalStateException("Key not found")
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(key)
+        val hash = mac.doFinal(payload.toByteArray(Charsets.UTF_8))
+        return Base64.getEncoder().encodeToString(hash)
     }
 }

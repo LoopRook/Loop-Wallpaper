@@ -5,6 +5,7 @@ import org.maocide.undeadwallpaper.model.ScalingMode
 import org.maocide.undeadwallpaper.model.StartTime
 import org.maocide.undeadwallpaper.model.StatusBarColor
 import org.maocide.undeadwallpaper.model.KineticEffectType
+import org.maocide.undeadwallpaper.model.WallpaperTarget
 
 import android.content.Context
 import android.content.SharedPreferences
@@ -15,7 +16,6 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 import android.net.Uri
 import org.maocide.undeadwallpaper.utils.FileLogger
-import java.io.File
 
 /**
  * Manages SharedPreferences for the application.
@@ -65,6 +65,11 @@ class PreferencesManager(private val context: Context, prefsName: String = PREFS
         private const val KEY_KINETIC_INTENSITY = "kinetic_intensity"
         private const val KEY_KINETIC_HAPTICS_ENABLED = "kinetic_haptics_enabled"
 
+        // Independent Lock Screen configuration keys
+        private const val KEY_SPLIT_WALLPAPER_ACTIVE = "split_wallpaper_active"
+        private const val KEY_LOCK_VIDEO_URI = "lock_video_uri"
+        private const val KEY_LOCK_ANCHOR_VIDEO_URI = "lock_anchor_video_uri"
+
         const val KEY_TOMBSTONE_LEAN_ANGLE = "tombstone_lean_angle"
         const val KEY_TOMBSTONE_IS_BROKEN = "tombstone_is_broken"
         const val KEY_TOMBSTONE_MANUAL_TAP_COUNT = "tombstone_manual_tap_count"
@@ -74,6 +79,43 @@ class PreferencesManager(private val context: Context, prefsName: String = PREFS
 
         // Transient State for ConfigCRC
         private var transientIsUndead = false
+
+        // Transient staging snapshots for the native system wallpaper picker preview/apply handoff
+        private val stagedPreviewLock = Any()
+
+        @Volatile
+        private var stagedPreviewUri: String? = null
+
+        @Volatile
+        private var stagedPreviewConsumed: Boolean = false
+
+        @Volatile
+        private var preSessionHomeUri: String? = null
+
+        fun setStagedPreviewUri(uri: String?) {
+            synchronized(stagedPreviewLock) {
+                stagedPreviewUri = uri
+                stagedPreviewConsumed = false
+            }
+        }
+
+        fun getStagedPreviewUri(): String? = stagedPreviewUri
+
+        fun consumeStagedPreviewUri(): String? {
+            synchronized(stagedPreviewLock) {
+                if (stagedPreviewConsumed || stagedPreviewUri == null) {
+                    return null
+                }
+                stagedPreviewConsumed = true
+                return stagedPreviewUri
+            }
+        }
+
+        fun setPreSessionHomeUri(uri: String?) {
+            preSessionHomeUri = uri
+        }
+
+        fun getPreSessionHomeUri(): String? = preSessionHomeUri
     }
 
     init {
@@ -81,6 +123,12 @@ class PreferencesManager(private val context: Context, prefsName: String = PREFS
         migrateParallaxSettings()
         migrateIntegritySeal()
     }
+
+    private fun videoUriKey(target: WallpaperTarget): String =
+        if (target == WallpaperTarget.LOCK) KEY_LOCK_VIDEO_URI else KEY_VIDEO_URI
+
+    private fun anchorUriKey(target: WallpaperTarget): String =
+        if (target == WallpaperTarget.LOCK) KEY_LOCK_ANCHOR_VIDEO_URI else KEY_ANCHOR_VIDEO_URI
 
     private fun migrateIntegritySeal() {
         val hasHardwareKey = checksumHelper.hasHardwareKey()
@@ -120,6 +168,16 @@ class PreferencesManager(private val context: Context, prefsName: String = PREFS
                 resetCorruptedPrefs()
             }
         }
+
+        // Verify Lock Screen seal only when Lock Screen URI or Lock CRC exists
+        val lockUri = sharedPrefs.getString(KEY_LOCK_VIDEO_URI, null)
+        val lockCrc = sharedPrefs.getString(ConfigChecksumHelper.KEY_LOCK_CONFIG_CRC, null)
+        if (lockUri != null || lockCrc != null) {
+            if (!checksumHelper.verifyChecksumForTarget(null, lockUri, lockCrc, WallpaperTarget.LOCK)) {
+                FileLogger.e(TAG, "Lock screen config checksum mismatch on boot, resetting lock screen defaults.")
+                resetCorruptedLockPrefs()
+            }
+        }
     }
 
     private fun updateSeal() {
@@ -144,6 +202,27 @@ class PreferencesManager(private val context: Context, prefsName: String = PREFS
 
         checksumHelper.generateHardwareKey()
         updateSeal()
+    }
+
+    private fun resetCorruptedLockPrefs() {
+        clearLockScreenConfig()
+        setSplitWallpaperActive(false)
+    }
+
+    private fun verifyOrResetLockTarget(): Boolean {
+        val lockUri = sharedPrefs.getString(KEY_LOCK_VIDEO_URI, null)
+        val lockCrc = sharedPrefs.getString(ConfigChecksumHelper.KEY_LOCK_CONFIG_CRC, null)
+
+        if (lockUri == null && lockCrc == null) {
+            return true
+        }
+
+        if (!checksumHelper.verifyChecksumForTarget(null, lockUri, lockCrc, WallpaperTarget.LOCK)) {
+            FileLogger.e(TAG, "Lock screen config checksum mismatch, restoring defaults.")
+            resetCorruptedLockPrefs()
+            return false
+        }
+        return true
     }
 
     private fun migrateParallaxSettings() {
@@ -240,9 +319,27 @@ class PreferencesManager(private val context: Context, prefsName: String = PREFS
         }
     }
 
+    fun isSplitWallpaperActive(): Boolean {
+        return sharedPrefs.getBoolean(KEY_SPLIT_WALLPAPER_ACTIVE, false)
+    }
+
+    fun setSplitWallpaperActive(active: Boolean) {
+        sharedPrefs.edit(commit = true) {
+            putBoolean(KEY_SPLIT_WALLPAPER_ACTIVE, active)
+        }
+    }
+
+    fun clearLockScreenConfig() {
+        sharedPrefs.edit(commit = true) {
+            remove(KEY_LOCK_VIDEO_URI)
+            remove(KEY_LOCK_ANCHOR_VIDEO_URI)
+            remove(ConfigChecksumHelper.KEY_LOCK_CONFIG_CRC)
+        }
+    }
+
     /**
-     * Getter for playlist video settings implementing a caching to avoid json decoding each call.
-     * the cache is updated/invalidated by the save method.
+     * Getter for playlist video settings implementing caching to avoid json decoding each call.
+     * The cache is updated/invalidated by the save method.
      */
     fun getPlaylistSettings(): List<VideoSettings> {
         val jsonString = sharedPrefs.getString(KEY_PLAYLIST_SETTINGS, null)
@@ -315,17 +412,47 @@ class PreferencesManager(private val context: Context, prefsName: String = PREFS
      * will read the correct updated URI rather than racing the async disk write.
      *
      * @param uri The URI of the video to save.
+     * @param target Target screen configuration (Home or Lock).
      */
-    fun saveActiveVideoUri(uri: String) {
+    fun saveActiveVideoUri(uri: String, target: WallpaperTarget = WallpaperTarget.HOME) {
         if (uri.isBlank() || uri == "null") {
             FileLogger.w(TAG, "Attempted to save invalid URI string: '$uri', ignoring.")
             return
         }
-        val playlistJson = sharedPrefs.getString(KEY_PLAYLIST_SETTINGS, null)
-        val checksum = checksumHelper.computeChecksum(playlistJson, uri)
-        sharedPrefs.edit(commit = true) {
-            putString(KEY_VIDEO_URI, uri)
-            putString(ConfigChecksumHelper.KEY_CONFIG_CRC, checksum)
+        checksumHelper.generateHardwareKey()
+        if (target == WallpaperTarget.HOME) {
+            val playlistJson = sharedPrefs.getString(KEY_PLAYLIST_SETTINGS, null)
+            val checksum = checksumHelper.computeChecksum(playlistJson, uri)
+            sharedPrefs.edit(commit = true) {
+                putString(KEY_VIDEO_URI, uri)
+                putString(ConfigChecksumHelper.KEY_CONFIG_CRC, checksum)
+            }
+        } else {
+            val checksum = checksumHelper.computeChecksumForTarget(null, uri, WallpaperTarget.LOCK)
+            sharedPrefs.edit(commit = true) {
+                putString(KEY_LOCK_VIDEO_URI, uri)
+                putString(ConfigChecksumHelper.KEY_LOCK_CONFIG_CRC, checksum)
+            }
+        }
+    }
+
+    /**
+     * Explicitly clears the active video URI for [target] and updates its checksum seal.
+     */
+    fun clearActiveVideoUri(target: WallpaperTarget) {
+        checksumHelper.generateHardwareKey()
+        if (target == WallpaperTarget.HOME) {
+            val playlistJson = sharedPrefs.getString(KEY_PLAYLIST_SETTINGS, null)
+            val checksum = checksumHelper.computeChecksum(playlistJson, null)
+            sharedPrefs.edit(commit = true) {
+                remove(KEY_VIDEO_URI)
+                putString(ConfigChecksumHelper.KEY_CONFIG_CRC, checksum)
+            }
+        } else {
+            sharedPrefs.edit(commit = true) {
+                remove(KEY_LOCK_VIDEO_URI)
+                remove(ConfigChecksumHelper.KEY_LOCK_CONFIG_CRC)
+            }
         }
     }
 
@@ -334,17 +461,26 @@ class PreferencesManager(private val context: Context, prefsName: String = PREFS
      *
      * @return The saved video URI, or null if not found.
      */
-    fun getActiveVideoUri(): String? {
-        val jsonString = sharedPrefs.getString(KEY_PLAYLIST_SETTINGS, null)
-        val activeUri = sharedPrefs.getString(KEY_VIDEO_URI, null)
-        val storedChecksum = sharedPrefs.getString(ConfigChecksumHelper.KEY_CONFIG_CRC, null)
+    fun getActiveVideoUri(target: WallpaperTarget = WallpaperTarget.HOME): String? {
+        if (target == WallpaperTarget.HOME) {
+            val jsonString = sharedPrefs.getString(KEY_PLAYLIST_SETTINGS, null)
+            val activeUri = sharedPrefs.getString(KEY_VIDEO_URI, null)
+            val storedChecksum = sharedPrefs.getString(ConfigChecksumHelper.KEY_CONFIG_CRC, null)
 
-        if (!checksumHelper.verifyChecksum(jsonString, activeUri, storedChecksum)) {
-            FileLogger.e(TAG, "Active URI checksum mismatch, restoring defaults.")
-            resetCorruptedPrefs()
-            return sharedPrefs.getString(KEY_VIDEO_URI, null)
+            if (!checksumHelper.verifyChecksum(jsonString, activeUri, storedChecksum)) {
+                FileLogger.e(TAG, "Active URI checksum mismatch, restoring defaults.")
+                resetCorruptedPrefs()
+                return sharedPrefs.getString(KEY_VIDEO_URI, null)
+                    ?.takeIf { it.isNotBlank() && it != "null" }
+            }
+            return activeUri?.takeIf { it.isNotBlank() && it != "null" }
+        } else {
+            if (!verifyOrResetLockTarget()) {
+                return null
+            }
+            val lockUri = sharedPrefs.getString(KEY_LOCK_VIDEO_URI, null)
+            return lockUri?.takeIf { it.isNotBlank() && it != "null" }
         }
-        return activeUri?.takeIf { it.isNotBlank() && it != "null" }
     }
 
     /**
@@ -352,13 +488,19 @@ class PreferencesManager(private val context: Context, prefsName: String = PREFS
      * This represents the user-selected video anchor for Material You dynamic theming.
      * Unlike [saveActiveVideoUri], this is NOT modified by automatic playlist advancement.
      */
-    fun saveAnchorVideoUri(uri: String) {
+    fun saveAnchorVideoUri(uri: String, target: WallpaperTarget = WallpaperTarget.HOME) {
         if (uri.isBlank() || uri == "null") {
             FileLogger.w(TAG, "Attempted to save invalid anchor URI string: '$uri', ignoring.")
             return
         }
         sharedPrefs.edit {
-            putString(KEY_ANCHOR_VIDEO_URI, uri)
+            putString(anchorUriKey(target), uri)
+        }
+    }
+
+    fun clearAnchorVideoUri(target: WallpaperTarget) {
+        sharedPrefs.edit {
+            remove(anchorUriKey(target))
         }
     }
 
@@ -366,12 +508,12 @@ class PreferencesManager(private val context: Context, prefsName: String = PREFS
      * Retrieves the anchor video URI from SharedPreferences.
      * If uninitialized or blank, seamlessly falls back to [getActiveVideoUri].
      */
-    fun getAnchorVideoUri(): String? {
-        val anchorUri = sharedPrefs.getString(KEY_ANCHOR_VIDEO_URI, null)
+    fun getAnchorVideoUri(target: WallpaperTarget = WallpaperTarget.HOME): String? {
+        val anchorUri = sharedPrefs.getString(anchorUriKey(target), null)
         return if (!anchorUri.isNullOrBlank() && anchorUri != "null") {
             anchorUri
         } else {
-            getActiveVideoUri()
+            getActiveVideoUri(target)
         }
     }
 

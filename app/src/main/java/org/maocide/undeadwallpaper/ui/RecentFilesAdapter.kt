@@ -3,8 +3,6 @@ package org.maocide.undeadwallpaper.ui
 import org.maocide.undeadwallpaper.R
 
 import org.maocide.undeadwallpaper.model.RecentFile
-import org.maocide.undeadwallpaper.model.VideoSettings
-import org.maocide.undeadwallpaper.model.ScalingMode
 import org.maocide.undeadwallpaper.data.PreferencesManager
 import org.maocide.undeadwallpaper.data.VideoFileManager
 import org.maocide.undeadwallpaper.utils.setSafeOnClickListener
@@ -41,6 +39,13 @@ class RecentFilesAdapter(
     private val onSettingsClick: (RecentFile) -> Unit
 ) : RecyclerView.Adapter<RecentFilesAdapter.ViewHolder>() {
 
+    var homeVideoUriString: String? = null
+        private set
+    var lockVideoUriString: String? = null
+        private set
+    var isSplitActive: Boolean = false
+        private set
+
     private val decodeSemaphore = Semaphore(4)
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ViewHolder {
@@ -64,6 +69,19 @@ class RecentFilesAdapter(
     fun updateData(newFiles: List<RecentFile>) {
         recentFiles.clear()
         recentFiles.addAll(newFiles)
+        notifyDataSetChanged()
+    }
+
+    fun updateScreenAssignments(homeUri: String?, lockUri: String?, splitActive: Boolean) {
+        if (homeVideoUriString == homeUri &&
+            lockVideoUriString == lockUri &&
+            isSplitActive == splitActive
+        ) {
+            return
+        }
+        homeVideoUriString = homeUri
+        lockVideoUriString = lockUri
+        isSplitActive = splitActive
         notifyDataSetChanged()
     }
 
@@ -115,6 +133,9 @@ class RecentFilesAdapter(
     inner class ViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
         private val thumbnail: ImageView = itemView.findViewById(R.id.thumbnail)
         private val fileName: TextView = itemView.findViewById(R.id.file_name)
+        private val screenBadgesContainer: View = itemView.findViewById(R.id.screen_badges_container)
+        private val badgeHome: TextView = itemView.findViewById(R.id.badge_home)
+        private val badgeLock: TextView = itemView.findViewById(R.id.badge_lock)
         private val settingsButton: ImageView = itemView.findViewById(R.id.button_settings)
         private val breadcrumbContainer: View = itemView.findViewById(R.id.breadcrumb_container)
         private val breadcrumbText: TextView = itemView.findViewById(R.id.breadcrumb_text)
@@ -168,6 +189,12 @@ class RecentFilesAdapter(
             }
 
             val itemUriString = Uri.fromFile(recentFile.file).toString()
+            val showHomeBadge = isSplitActive && itemUriString == homeVideoUriString
+            val showLockBadge = isSplitActive && itemUriString == lockVideoUriString
+            badgeHome.visibility = if (showHomeBadge) View.VISIBLE else View.GONE
+            badgeLock.visibility = if (showLockBadge) View.VISIBLE else View.GONE
+            screenBadgesContainer.visibility = if (showHomeBadge || showLockBadge) View.VISIBLE else View.GONE
+
             if (itemUriString == currentVideoUriString) {
                 // Highlight the active row using the app's primary color with 20% opacity
                 val typedValue = TypedValue()
