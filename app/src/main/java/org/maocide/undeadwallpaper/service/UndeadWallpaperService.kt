@@ -63,6 +63,7 @@ import org.maocide.undeadwallpaper.kinetic.KineticDeltas
 import org.maocide.undeadwallpaper.kinetic.KineticTransformPipeline
 import org.maocide.undeadwallpaper.model.KineticEffectType
 import org.maocide.undeadwallpaper.model.VideoSettings
+import org.maocide.undeadwallpaper.model.WallpaperScreenConfig
 import org.maocide.undeadwallpaper.model.WallpaperTarget
 
 import java.io.File
@@ -234,7 +235,7 @@ class UndeadWallpaperService : WallpaperService() {
             isDisplayActive = { isDefaultDisplay() && activeLumaScale > 0.0f },
             onKineticTouch = { x, y ->
                 val triggered = kineticPipeline.onTouch(x, y, surfaceWidth, surfaceHeight)
-                if (triggered && prefs.isKineticHapticsEnabled()) {
+                if (triggered && isEffectiveKineticHapticsEnabled()) {
                     HapticHelper.performKineticImpactFeedback(applicationContext, kineticPipeline.effectType)
                 }
             }
@@ -262,9 +263,33 @@ class UndeadWallpaperService : WallpaperService() {
             )
         }
 
-        private fun getStagedPreviewUriIfActive(): String? {
-            return if (isPreview) PreferencesManager.getStagedPreviewUri() else null
+        private fun getStagedPreviewIfActive(): WallpaperScreenConfig? {
+            return if (isPreview) PreferencesManager.getStagedPreviewConfig() else null
         }
+
+        private fun getEffectivePlaybackMode(): PlaybackMode =
+            getStagedPreviewIfActive()?.playbackMode ?: prefs.getPlaybackMode(activeTarget)
+
+        private fun getEffectiveStartTime(): StartTime =
+            getStagedPreviewIfActive()?.startTime ?: prefs.getStartTime(activeTarget)
+
+        private fun getEffectiveStatusBarColor(): StatusBarColor =
+            getStagedPreviewIfActive()?.statusBarColor ?: prefs.getStatusBarColor(resolveColorTarget())
+
+        private fun isEffectiveParallaxEnabled(): Boolean =
+            getStagedPreviewIfActive()?.parallaxEnabled ?: prefs.isParallaxEnabled(activeTarget)
+
+        private fun getEffectiveParallaxStrength(): Float =
+            getStagedPreviewIfActive()?.parallaxStrength ?: prefs.getParallaxStrength(activeTarget)
+
+        private fun getEffectiveKineticEffectType(): KineticEffectType =
+            getStagedPreviewIfActive()?.kineticEffectType ?: prefs.getKineticEffectType(activeTarget)
+
+        private fun getEffectiveKineticIntensity(): Float =
+            getStagedPreviewIfActive()?.kineticIntensity ?: prefs.getKineticIntensity(activeTarget)
+
+        private fun isEffectiveKineticHapticsEnabled(): Boolean =
+            getStagedPreviewIfActive()?.kineticHapticsEnabled ?: prefs.isKineticHapticsEnabled(activeTarget)
 
         /**
          * Resets the internal playback timeline variables.
@@ -316,7 +341,7 @@ class UndeadWallpaperService : WallpaperService() {
             val dataSourceFactory = DefaultDataSource.Factory(baseContext)
             val mediaSourceFactory = ProgressiveMediaSource.Factory(dataSourceFactory)
 
-            val overrideUri = getStagedPreviewUriIfActive()
+            val overrideUri = if (isPreview) getStagedPreviewIfActive()?.videoUri else null
             if (overrideUri == null) {
                 getMediaUri(target) ?: return
             }
@@ -399,14 +424,15 @@ class UndeadWallpaperService : WallpaperService() {
                         }
 
                         is WallpaperEvent.PlaybackModeChanged -> {
-                            if (isPreview) return@collect
-                            FileLogger.i(TAG, "Event received: Playback mode change, re-initializing.")
+                            if (isPreview || event.target != activeTarget) return@collect
+                            FileLogger.i(TAG, "Event received: Playback mode change (${event.target}), re-initializing.")
                             resetPlaybackTimeline()
                             processEvent(EngineEvent.InitializeRequested) // force Reinit
                         }
 
                         is WallpaperEvent.StatusBarColorChanged -> {
-                            FileLogger.i(TAG, "Event received: Color changed -> Update sys colors.")
+                            if (!isPreview && event.target != resolveColorTarget()) return@collect
+                            FileLogger.i(TAG, "Event received: Color changed (${event.target}) -> Update sys colors.")
                             notifyColorsChanged()
                         }
 
@@ -423,7 +449,7 @@ class UndeadWallpaperService : WallpaperService() {
                                 "Event received: Video settings changed for ${event.fileName}"
                             )
                             if (currentPlaybackMode == PlaybackMode.LOOP_ALL || currentPlaybackMode == PlaybackMode.SHUFFLE) {
-                                val overrideUri = getStagedPreviewUriIfActive()
+                                val overrideUri = if (isPreview) getStagedPreviewIfActive()?.videoUri else null
                                 val uris = playlistManager.getPlaylistUris(activeTarget, activeUriOverride = overrideUri)
                                 val affectsEngine = uris.any { it.toUri().lastPathSegment == event.fileName }
                                 if (affectsEngine) {
@@ -440,15 +466,17 @@ class UndeadWallpaperService : WallpaperService() {
                         }
 
                         is WallpaperEvent.KineticSettingsChanged -> {
-                            FileLogger.i(TAG, "Event received: Kinetic settings changed.")
-                            kineticPipeline.effectType = prefs.getKineticEffectType()
-                            kineticPipeline.intensity = prefs.getKineticIntensity()
+                            if (isPreview || event.target != activeTarget) return@collect
+                            FileLogger.i(TAG, "Event received: Kinetic settings changed (${event.target}).")
+                            kineticPipeline.effectType = getEffectiveKineticEffectType()
+                            kineticPipeline.intensity = getEffectiveKineticIntensity()
                             updateTouchListeningState()
                         }
 
                         is WallpaperEvent.ParallaxChanged -> {
-                            FileLogger.i(TAG, "Event received: Parallax changed.")
-                            if (!prefs.isParallaxEnabled()) {
+                            if (isPreview || event.target != activeTarget) return@collect
+                            FileLogger.i(TAG, "Event received: Parallax changed (${event.target}).")
+                            if (!isEffectiveParallaxEnabled()) {
                                 renderer?.setParallaxOffset(0f)
                             }
                         }
@@ -495,7 +523,7 @@ class UndeadWallpaperService : WallpaperService() {
             val target = activeTarget
 
             serviceScope.launch {
-                val overrideUri = getStagedPreviewUriIfActive()
+                val overrideUri = if (isPreview) getStagedPreviewIfActive()?.videoUri else null
                 val nextUriString = playlistManager.getNextUri(
                     loadedVideoUriString,
                     currentPlaybackMode,
@@ -694,7 +722,7 @@ class UndeadWallpaperService : WallpaperService() {
         ) {
             super.onOffsetsChanged(xOffset, yOffset, xOffsetStep, yOffsetStep, xPixelOffset, yPixelOffset)
 
-            if (!prefs.isParallaxEnabled()) return
+            if (!isEffectiveParallaxEnabled()) return
 
             val distanceFromCenter = kotlin.math.abs(xOffset - 0.5f)
 
@@ -706,7 +734,7 @@ class UndeadWallpaperService : WallpaperService() {
             // Fade offset near boundaries
             val safeCenter = 0.5f + (rOffset * safeMultiplier)
 
-            val shiftX = (safeCenter - xOffset) * prefs.getParallaxStrength()
+            val shiftX = (safeCenter - xOffset) * getEffectiveParallaxStrength()
             renderer?.setParallaxOffset(shiftX)
         }
 
@@ -736,10 +764,10 @@ class UndeadWallpaperService : WallpaperService() {
 
             // Allow the OS to send MotionEvents to this engine
             kineticPipeline.reset()
-            kineticPipeline.effectType = prefs.getKineticEffectType()
-            kineticPipeline.intensity = prefs.getKineticIntensity()
+            kineticPipeline.effectType = getEffectiveKineticEffectType()
+            kineticPipeline.intensity = getEffectiveKineticIntensity()
             updateTouchListeningState()
-            if (!prefs.isParallaxEnabled()) {
+            if (!isEffectiveParallaxEnabled()) {
                 renderer?.setParallaxOffset(0f)
             }
 
@@ -764,10 +792,19 @@ class UndeadWallpaperService : WallpaperService() {
 
                 // Verify media availability (falling back to HOME if LOCK video vanished from disk)
                 if (!isPreview && activeTarget == WallpaperTarget.LOCK) {
-                    activeTarget = verifyTargetMediaAvailability(activeTarget)
+                    val resolvedTarget = verifyTargetMediaAvailability(activeTarget)
+                    if (resolvedTarget != activeTarget) {
+                        activeTarget = resolvedTarget
+                        kineticPipeline.effectType = getEffectiveKineticEffectType()
+                        kineticPipeline.intensity = getEffectiveKineticIntensity()
+                        updateTouchListeningState()
+                        if (!isEffectiveParallaxEnabled()) {
+                            renderer?.setParallaxOffset(0f)
+                        }
+                    }
                 }
 
-                currentPlaybackMode = prefs.getPlaybackMode()
+                currentPlaybackMode = getEffectivePlaybackMode()
                 hasPlaybackCompleted = false
 
                 val mediaUri = getEffectiveMediaUri()
@@ -923,9 +960,11 @@ class UndeadWallpaperService : WallpaperService() {
         }
 
         private fun getEffectiveMediaUri(): Uri? {
-            val stagedUri = getStagedPreviewUriIfActive()
-            if (!stagedUri.isNullOrBlank()) {
-                return stagedUri.toUri()
+            if (isPreview) {
+                val stagedUri = getStagedPreviewIfActive()?.videoUri
+                if (!stagedUri.isNullOrBlank()) {
+                    return stagedUri.toUri()
+                }
             }
             return getMediaUri(activeTarget)
         }
@@ -1089,7 +1128,7 @@ class UndeadWallpaperService : WallpaperService() {
                 // Check if player is initialized AND if the internal thread survived the sleep
                 val isThreadDead = fsm.state is EngineState.Ready && !wallpaperPlayer.isPlaybackThreadAlive
 
-                if (fsm.state !is EngineState.Ready && prefs.getStartTime() == StartTime.RESTART) {
+                if (fsm.state !is EngineState.Ready && getStartTimeForTarget(desiredTarget) == StartTime.RESTART) {
                     resetPlaybackTimeline()
                 }
 
@@ -1109,7 +1148,7 @@ class UndeadWallpaperService : WallpaperService() {
                     }
 
                     // If the user wants a restart, reset playhead BEFORE init
-                    if (prefs.getStartTime() == StartTime.RESTART) {
+                    if (getStartTimeForTarget(desiredTarget) == StartTime.RESTART) {
                         resetPlaybackTimeline()
                     }
 
@@ -1120,7 +1159,7 @@ class UndeadWallpaperService : WallpaperService() {
                 // Handle Timeline
                 // We only apply timeline manipulations if the player wasn't just freshly initialized and engine is in Ready state.
                 if (!wasJustInitialized && fsm.state is EngineState.Ready) {
-                    val startTimePref = prefs.getStartTime()
+                    val startTimePref = getEffectiveStartTime()
                     when (startTimePref) {
                         StartTime.RESUME -> {
                             if (currentPlaybackMode == PlaybackMode.ONE_SHOT && hasPlaybackCompleted && !isPreview()) {
@@ -1206,9 +1245,15 @@ class UndeadWallpaperService : WallpaperService() {
         }
 
         private fun getEffectiveMediaUriForVisibilityCheck(target: WallpaperTarget): String {
-            val stagedUri = getStagedPreviewUriIfActive()
-            if (!stagedUri.isNullOrBlank()) return stagedUri
+            if (isPreview) {
+                val stagedUri = getStagedPreviewIfActive()?.videoUri
+                if (!stagedUri.isNullOrBlank()) return stagedUri
+            }
             return getMediaUri(target)?.toString() ?: ""
+        }
+
+        private fun getStartTimeForTarget(target: WallpaperTarget): StartTime {
+            return getStagedPreviewIfActive()?.startTime ?: prefs.getStartTime(target)
         }
 
         override fun onCreate(surfaceHolder: SurfaceHolder) {
@@ -1281,7 +1326,7 @@ class UndeadWallpaperService : WallpaperService() {
         }
 
         private fun consumeAndCommitStagedApply(which: Int, source: String): Boolean {
-            val stagedUri = PreferencesManager.consumeStagedPreviewUri() ?: return false
+            val staged = PreferencesManager.consumeStagedPreviewConfig() ?: return false
             lockVideoUnavailable = false
 
             val outcome = WallpaperTargetResolver.resolveApplyOutcome(which)
@@ -1297,47 +1342,42 @@ class UndeadWallpaperService : WallpaperService() {
             when (outcome) {
                 ApplyOutcome.APPLY_LOCK_ONLY -> {
                     if (!wasSplit) {
-                        PreferencesManager.getPreSessionHomeUri()?.let { priorUri ->
-                            prefs.saveActiveVideoUri(priorUri, WallpaperTarget.HOME)
-                            prefs.saveAnchorVideoUri(priorUri, WallpaperTarget.HOME)
+                        PreferencesManager.getPreSessionHomeConfig()?.let { priorHome ->
+                            prefs.writeScreenConfig(WallpaperTarget.HOME, priorHome)
                             WallpaperEventBus.emit(WallpaperEvent.VideoUriChanged(WallpaperTarget.HOME))
                         }
                     }
-                    prefs.saveActiveVideoUri(stagedUri, WallpaperTarget.LOCK)
-                    prefs.saveAnchorVideoUri(stagedUri, WallpaperTarget.LOCK)
+                    prefs.writeScreenConfig(WallpaperTarget.LOCK, staged)
                     prefs.setSplitWallpaperActive(true)
-                    PreferencesManager.setPreSessionHomeUri(null)
+                    PreferencesManager.setPreSessionHomeConfig(null)
                     WallpaperEventBus.emit(WallpaperEvent.VideoUriChanged(WallpaperTarget.LOCK))
                     WallpaperEventBus.emit(WallpaperEvent.WallpaperApplied(WallpaperTarget.LOCK, isSplit = true))
                 }
 
                 ApplyOutcome.APPLY_HOME_ONLY -> {
                     if (!wasSplit && hadOtherLiveSurface) {
-                        PreferencesManager.getPreSessionHomeUri()?.let { priorUri ->
-                            prefs.saveActiveVideoUri(priorUri, WallpaperTarget.LOCK)
-                            prefs.saveAnchorVideoUri(priorUri, WallpaperTarget.LOCK)
+                        PreferencesManager.getPreSessionHomeConfig()?.let { priorHome ->
+                            prefs.writeScreenConfig(WallpaperTarget.LOCK, priorHome)
                             prefs.setSplitWallpaperActive(true)
                             WallpaperEventBus.emit(WallpaperEvent.VideoUriChanged(WallpaperTarget.LOCK))
                         }
                     }
-                    prefs.saveActiveVideoUri(stagedUri, WallpaperTarget.HOME)
-                    prefs.saveAnchorVideoUri(stagedUri, WallpaperTarget.HOME)
+                    prefs.writeScreenConfig(WallpaperTarget.HOME, staged)
                     val nowSplit = prefs.isSplitWallpaperActive()
                     if (!nowSplit) {
-                        PreferencesManager.setPreSessionHomeUri(stagedUri)
+                        PreferencesManager.setPreSessionHomeConfig(staged)
                     } else {
-                        PreferencesManager.setPreSessionHomeUri(null)
+                        PreferencesManager.setPreSessionHomeConfig(null)
                     }
                     WallpaperEventBus.emit(WallpaperEvent.VideoUriChanged(WallpaperTarget.HOME))
                     WallpaperEventBus.emit(WallpaperEvent.WallpaperApplied(WallpaperTarget.HOME, isSplit = nowSplit))
                 }
 
                 ApplyOutcome.APPLY_BOTH -> {
-                    prefs.saveActiveVideoUri(stagedUri, WallpaperTarget.HOME)
-                    prefs.saveAnchorVideoUri(stagedUri, WallpaperTarget.HOME)
+                    prefs.writeScreenConfig(WallpaperTarget.HOME, staged)
                     prefs.clearLockScreenConfig()
                     prefs.setSplitWallpaperActive(false)
-                    PreferencesManager.setPreSessionHomeUri(stagedUri)
+                    PreferencesManager.setPreSessionHomeConfig(staged)
                     WallpaperEventBus.emit(WallpaperEvent.VideoUriChanged(WallpaperTarget.HOME))
                     WallpaperEventBus.emit(WallpaperEvent.LockScreenModeChanged)
                     WallpaperEventBus.emit(WallpaperEvent.WallpaperApplied(WallpaperTarget.HOME, isSplit = false))
@@ -1348,10 +1388,10 @@ class UndeadWallpaperService : WallpaperService() {
 
 
         private fun getCachedColorsForActiveVideo(): WallpaperColors? {
-            val stagedUri = getStagedPreviewUriIfActive()
+            val staged = getStagedPreviewIfActive()
             val colorTarget = resolveColorTarget()
-            val anchorUriString = stagedUri ?: prefs.getAnchorVideoUri(colorTarget)
-            val activeUriString = stagedUri ?: prefs.getActiveVideoUri(colorTarget)
+            val anchorUriString = staged?.anchorUri ?: prefs.getAnchorVideoUri(colorTarget)
+            val activeUriString = staged?.videoUri ?: prefs.getActiveVideoUri(colorTarget)
 
             val primarySettings = anchorUriString?.let { uriStr ->
                 uriStr.toUri().lastPathSegment?.let { prefs.getVideoSettings(it) }
@@ -1384,7 +1424,7 @@ class UndeadWallpaperService : WallpaperService() {
         }
 
         override fun onComputeColors(): WallpaperColors? {
-            val mode = prefs.getStatusBarColor()
+            val mode = getEffectiveStatusBarColor()
             val cachedColors = getCachedColorsForActiveVideo() // Retrieve from model
 
             // AUTO MODE: Best case scenario.

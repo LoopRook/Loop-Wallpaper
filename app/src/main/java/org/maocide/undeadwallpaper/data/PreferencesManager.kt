@@ -5,6 +5,7 @@ import org.maocide.undeadwallpaper.model.ScalingMode
 import org.maocide.undeadwallpaper.model.StartTime
 import org.maocide.undeadwallpaper.model.StatusBarColor
 import org.maocide.undeadwallpaper.model.KineticEffectType
+import org.maocide.undeadwallpaper.model.WallpaperScreenConfig
 import org.maocide.undeadwallpaper.model.WallpaperTarget
 
 import android.content.Context
@@ -69,6 +70,14 @@ class PreferencesManager(private val context: Context, prefsName: String = PREFS
         private const val KEY_SPLIT_WALLPAPER_ACTIVE = "split_wallpaper_active"
         private const val KEY_LOCK_VIDEO_URI = "lock_video_uri"
         private const val KEY_LOCK_ANCHOR_VIDEO_URI = "lock_anchor_video_uri"
+        private const val KEY_LOCK_PLAYBACK_MODE = "lock_playback_mode"
+        private const val KEY_LOCK_START_TIME = "lock_start_time"
+        private const val KEY_LOCK_STATUSBAR_COLOR = "lock_statusbar_color"
+        private const val KEY_LOCK_PARALLAX_ENABLED = "lock_parallax_enabled"
+        private const val KEY_LOCK_PARALLAX_STRENGTH = "lock_parallax_strength"
+        private const val KEY_LOCK_KINETIC_EFFECT_TYPE = "lock_kinetic_effect_type"
+        private const val KEY_LOCK_KINETIC_INTENSITY = "lock_kinetic_intensity"
+        private const val KEY_LOCK_KINETIC_HAPTICS_ENABLED = "lock_kinetic_haptics_enabled"
 
         const val KEY_TOMBSTONE_LEAN_ANGLE = "tombstone_lean_angle"
         const val KEY_TOMBSTONE_IS_BROKEN = "tombstone_is_broken"
@@ -84,38 +93,38 @@ class PreferencesManager(private val context: Context, prefsName: String = PREFS
         private val stagedPreviewLock = Any()
 
         @Volatile
-        private var stagedPreviewUri: String? = null
+        private var stagedPreviewConfig: WallpaperScreenConfig? = null
 
         @Volatile
         private var stagedPreviewConsumed: Boolean = false
 
         @Volatile
-        private var preSessionHomeUri: String? = null
+        private var preSessionHomeConfig: WallpaperScreenConfig? = null
 
-        fun setStagedPreviewUri(uri: String?) {
+        fun setStagedPreviewConfig(config: WallpaperScreenConfig?) {
             synchronized(stagedPreviewLock) {
-                stagedPreviewUri = uri
+                stagedPreviewConfig = config
                 stagedPreviewConsumed = false
             }
         }
 
-        fun getStagedPreviewUri(): String? = stagedPreviewUri
+        fun getStagedPreviewConfig(): WallpaperScreenConfig? = stagedPreviewConfig
 
-        fun consumeStagedPreviewUri(): String? {
+        fun consumeStagedPreviewConfig(): WallpaperScreenConfig? {
             synchronized(stagedPreviewLock) {
-                if (stagedPreviewConsumed || stagedPreviewUri == null) {
+                if (stagedPreviewConsumed || stagedPreviewConfig == null) {
                     return null
                 }
                 stagedPreviewConsumed = true
-                return stagedPreviewUri
+                return stagedPreviewConfig
             }
         }
 
-        fun setPreSessionHomeUri(uri: String?) {
-            preSessionHomeUri = uri
+        fun setPreSessionHomeConfig(config: WallpaperScreenConfig?) {
+            preSessionHomeConfig = config
         }
 
-        fun getPreSessionHomeUri(): String? = preSessionHomeUri
+        fun getPreSessionHomeConfig(): WallpaperScreenConfig? = preSessionHomeConfig
     }
 
     init {
@@ -129,6 +138,30 @@ class PreferencesManager(private val context: Context, prefsName: String = PREFS
 
     private fun anchorUriKey(target: WallpaperTarget): String =
         if (target == WallpaperTarget.LOCK) KEY_LOCK_ANCHOR_VIDEO_URI else KEY_ANCHOR_VIDEO_URI
+
+    private fun playbackModeKey(target: WallpaperTarget): String =
+        if (target == WallpaperTarget.LOCK) KEY_LOCK_PLAYBACK_MODE else KEY_PLAYBACK_MODE
+
+    private fun startTimeKey(target: WallpaperTarget): String =
+        if (target == WallpaperTarget.LOCK) KEY_LOCK_START_TIME else KEY_START_TIME
+
+    private fun statusBarColorKey(target: WallpaperTarget): String =
+        if (target == WallpaperTarget.LOCK) KEY_LOCK_STATUSBAR_COLOR else KEY_STATUSBAR_COLOR
+
+    private fun parallaxEnabledKey(target: WallpaperTarget): String =
+        if (target == WallpaperTarget.LOCK) KEY_LOCK_PARALLAX_ENABLED else KEY_PARALLAX_ENABLED
+
+    private fun parallaxStrengthKey(target: WallpaperTarget): String =
+        if (target == WallpaperTarget.LOCK) KEY_LOCK_PARALLAX_STRENGTH else KEY_PARALLAX_STRENGTH
+
+    private fun kineticEffectTypeKey(target: WallpaperTarget): String =
+        if (target == WallpaperTarget.LOCK) KEY_LOCK_KINETIC_EFFECT_TYPE else KEY_KINETIC_EFFECT_TYPE
+
+    private fun kineticIntensityKey(target: WallpaperTarget): String =
+        if (target == WallpaperTarget.LOCK) KEY_LOCK_KINETIC_INTENSITY else KEY_KINETIC_INTENSITY
+
+    private fun kineticHapticsEnabledKey(target: WallpaperTarget): String =
+        if (target == WallpaperTarget.LOCK) KEY_LOCK_KINETIC_HAPTICS_ENABLED else KEY_KINETIC_HAPTICS_ENABLED
 
     private fun migrateIntegritySeal() {
         val hasHardwareKey = checksumHelper.hasHardwareKey()
@@ -226,10 +259,12 @@ class PreferencesManager(private val context: Context, prefsName: String = PREFS
     }
 
     private fun migrateParallaxSettings() {
-        if (sharedPrefs.contains(KEY_PARALLAX_STRENGTH)) {
-            val current = sharedPrefs.getFloat(KEY_PARALLAX_STRENGTH, 0.4f)
-            if (current > 1.5f) {
-                sharedPrefs.edit { putFloat(KEY_PARALLAX_STRENGTH, 0.4f) }
+        for (key in listOf(KEY_PARALLAX_STRENGTH, KEY_LOCK_PARALLAX_STRENGTH)) {
+            if (sharedPrefs.contains(key)) {
+                val current = sharedPrefs.getFloat(key, 0.4f)
+                if (current > 1.5f) {
+                    sharedPrefs.edit { putFloat(key, 0.4f) }
+                }
             }
         }
     }
@@ -329,10 +364,48 @@ class PreferencesManager(private val context: Context, prefsName: String = PREFS
         }
     }
 
+    fun readScreenConfig(target: WallpaperTarget): WallpaperScreenConfig? {
+        val videoUri = getActiveVideoUri(target) ?: return null
+        val anchorUri = getAnchorVideoUri(target) ?: videoUri
+        return WallpaperScreenConfig(
+            videoUri = videoUri,
+            anchorUri = anchorUri,
+            playbackMode = getPlaybackMode(target),
+            startTime = getStartTime(target),
+            statusBarColor = getStatusBarColor(target),
+            parallaxEnabled = isParallaxEnabled(target),
+            parallaxStrength = getParallaxStrength(target),
+            kineticEffectType = getKineticEffectType(target),
+            kineticIntensity = getKineticIntensity(target),
+            kineticHapticsEnabled = isKineticHapticsEnabled(target)
+        )
+    }
+
+    fun writeScreenConfig(target: WallpaperTarget, config: WallpaperScreenConfig) {
+        saveActiveVideoUri(config.videoUri, target)
+        saveAnchorVideoUri(config.anchorUri, target)
+        setPlaybackMode(config.playbackMode, target)
+        saveStartTime(config.startTime, target)
+        saveStatusBarColor(config.statusBarColor, target)
+        setParallaxEnabled(config.parallaxEnabled, target)
+        setParallaxStrength(config.parallaxStrength, target)
+        setKineticEffectType(config.kineticEffectType, target)
+        setKineticIntensity(config.kineticIntensity, target)
+        setKineticHapticsEnabled(config.kineticHapticsEnabled, target)
+    }
+
     fun clearLockScreenConfig() {
         sharedPrefs.edit(commit = true) {
             remove(KEY_LOCK_VIDEO_URI)
             remove(KEY_LOCK_ANCHOR_VIDEO_URI)
+            remove(KEY_LOCK_PLAYBACK_MODE)
+            remove(KEY_LOCK_START_TIME)
+            remove(KEY_LOCK_STATUSBAR_COLOR)
+            remove(KEY_LOCK_PARALLAX_ENABLED)
+            remove(KEY_LOCK_PARALLAX_STRENGTH)
+            remove(KEY_LOCK_KINETIC_EFFECT_TYPE)
+            remove(KEY_LOCK_KINETIC_INTENSITY)
+            remove(KEY_LOCK_KINETIC_HAPTICS_ENABLED)
             remove(ConfigChecksumHelper.KEY_LOCK_CONFIG_CRC)
         }
     }
@@ -522,8 +595,8 @@ class PreferencesManager(private val context: Context, prefsName: String = PREFS
      * Gets the current playback mode from SharedPreferences.
      * @return The current playback mode.
      */
-    fun getPlaybackMode(): PlaybackMode {
-        val storedOrdinal = sharedPrefs.getInt(KEY_PLAYBACK_MODE, PlaybackMode.LOOP.ordinal)
+    fun getPlaybackMode(target: WallpaperTarget = WallpaperTarget.HOME): PlaybackMode {
+        val storedOrdinal = sharedPrefs.getInt(playbackModeKey(target), PlaybackMode.LOOP.ordinal)
         return PlaybackMode.entries.getOrElse(storedOrdinal) { PlaybackMode.LOOP }
     }
 
@@ -531,9 +604,9 @@ class PreferencesManager(private val context: Context, prefsName: String = PREFS
      * Sets the playback mode in SharedPreferences.
      * @param mode The new playback mode.
      */
-    fun setPlaybackMode(mode: PlaybackMode) {
+    fun setPlaybackMode(mode: PlaybackMode, target: WallpaperTarget = WallpaperTarget.HOME) {
         sharedPrefs.edit {
-            putInt(KEY_PLAYBACK_MODE, mode.ordinal)
+            putInt(playbackModeKey(target), mode.ordinal)
         }
     }
 
@@ -541,12 +614,12 @@ class PreferencesManager(private val context: Context, prefsName: String = PREFS
      * Saves the start time preference.
      * Default is 0 Resume, Start is 1, Random is 2
      */
-    fun saveStartTime(startTime: StartTime) {
-        sharedPrefs.edit { putInt(KEY_START_TIME, startTime.ordinal) }
+    fun saveStartTime(startTime: StartTime, target: WallpaperTarget = WallpaperTarget.HOME) {
+        sharedPrefs.edit { putInt(startTimeKey(target), startTime.ordinal) }
     }
 
-    fun getStartTime(): StartTime {
-        val storedOrdinal = sharedPrefs.getInt(KEY_START_TIME, StartTime.RESUME.ordinal)
+    fun getStartTime(target: WallpaperTarget = WallpaperTarget.HOME): StartTime {
+        val storedOrdinal = sharedPrefs.getInt(startTimeKey(target), StartTime.RESUME.ordinal)
         return StartTime.entries.getOrElse(storedOrdinal) { StartTime.RESUME }
     }
 
@@ -554,12 +627,12 @@ class PreferencesManager(private val context: Context, prefsName: String = PREFS
      * Saves the status bar color.
      * Default is 0, Light is 1, Dark is 2
      */
-    fun saveStatusBarColor(color: StatusBarColor) {
-        sharedPrefs.edit { putInt(KEY_STATUSBAR_COLOR, color.ordinal) }
+    fun saveStatusBarColor(color: StatusBarColor, target: WallpaperTarget = WallpaperTarget.HOME) {
+        sharedPrefs.edit { putInt(statusBarColorKey(target), color.ordinal) }
     }
 
-    fun getStatusBarColor(): StatusBarColor {
-        val storedOrdinal = sharedPrefs.getInt(KEY_STATUSBAR_COLOR, StatusBarColor.AUTO.ordinal)
+    fun getStatusBarColor(target: WallpaperTarget = WallpaperTarget.HOME): StatusBarColor {
+        val storedOrdinal = sharedPrefs.getInt(statusBarColorKey(target), StatusBarColor.AUTO.ordinal)
         return StatusBarColor.entries.getOrElse(storedOrdinal) { StatusBarColor.AUTO }
     }
 
@@ -571,20 +644,20 @@ class PreferencesManager(private val context: Context, prefsName: String = PREFS
         return sharedPrefs.getBoolean(KEY_LOGGING_ENABLED, false)
     }
 
-    fun setParallaxEnabled(enabled: Boolean) {
-        sharedPrefs.edit { putBoolean(KEY_PARALLAX_ENABLED, enabled) }
+    fun setParallaxEnabled(enabled: Boolean, target: WallpaperTarget = WallpaperTarget.HOME) {
+        sharedPrefs.edit { putBoolean(parallaxEnabledKey(target), enabled) }
     }
 
-    fun isParallaxEnabled(): Boolean {
-        return sharedPrefs.getBoolean(KEY_PARALLAX_ENABLED, false)
+    fun isParallaxEnabled(target: WallpaperTarget = WallpaperTarget.HOME): Boolean {
+        return sharedPrefs.getBoolean(parallaxEnabledKey(target), false)
     }
 
-    fun setParallaxStrength(strength: Float) {
-        sharedPrefs.edit { putFloat(KEY_PARALLAX_STRENGTH, strength) }
+    fun setParallaxStrength(strength: Float, target: WallpaperTarget = WallpaperTarget.HOME) {
+        sharedPrefs.edit { putFloat(parallaxStrengthKey(target), strength) }
     }
 
-    fun getParallaxStrength(): Float {
-        return sharedPrefs.getFloat(KEY_PARALLAX_STRENGTH, 0.4f).coerceIn(0.1f, 1.5f)
+    fun getParallaxStrength(target: WallpaperTarget = WallpaperTarget.HOME): Float {
+        return sharedPrefs.getFloat(parallaxStrengthKey(target), 0.4f).coerceIn(0.1f, 1.5f)
     }
 
     fun setFloatingPreviewEnabled(enabled: Boolean) {
@@ -595,29 +668,29 @@ class PreferencesManager(private val context: Context, prefsName: String = PREFS
         return sharedPrefs.getBoolean(KEY_FLOATING_PREVIEW_ENABLED, true)
     }
 
-    fun setKineticEffectType(type: KineticEffectType) {
-        sharedPrefs.edit { putString(KEY_KINETIC_EFFECT_TYPE, type.id) }
+    fun setKineticEffectType(type: KineticEffectType, target: WallpaperTarget = WallpaperTarget.HOME) {
+        sharedPrefs.edit { putString(kineticEffectTypeKey(target), type.id) }
     }
 
-    fun getKineticEffectType(): KineticEffectType {
-        val raw = sharedPrefs.getString(KEY_KINETIC_EFFECT_TYPE, KineticEffectType.NONE.id)
+    fun getKineticEffectType(target: WallpaperTarget = WallpaperTarget.HOME): KineticEffectType {
+        val raw = sharedPrefs.getString(kineticEffectTypeKey(target), KineticEffectType.NONE.id)
         return KineticEffectType.fromId(raw)
     }
 
-    fun setKineticIntensity(intensity: Float) {
-        sharedPrefs.edit { putFloat(KEY_KINETIC_INTENSITY, intensity.coerceIn(0.5f, 2.0f)) }
+    fun setKineticIntensity(intensity: Float, target: WallpaperTarget = WallpaperTarget.HOME) {
+        sharedPrefs.edit { putFloat(kineticIntensityKey(target), intensity.coerceIn(0.5f, 2.0f)) }
     }
 
-    fun getKineticIntensity(): Float {
-        return sharedPrefs.getFloat(KEY_KINETIC_INTENSITY, 1.0f).coerceIn(0.5f, 2.0f)
+    fun getKineticIntensity(target: WallpaperTarget = WallpaperTarget.HOME): Float {
+        return sharedPrefs.getFloat(kineticIntensityKey(target), 1.0f).coerceIn(0.5f, 2.0f)
     }
 
-    fun setKineticHapticsEnabled(enabled: Boolean) {
-        sharedPrefs.edit { putBoolean(KEY_KINETIC_HAPTICS_ENABLED, enabled) }
+    fun setKineticHapticsEnabled(enabled: Boolean, target: WallpaperTarget = WallpaperTarget.HOME) {
+        sharedPrefs.edit { putBoolean(kineticHapticsEnabledKey(target), enabled) }
     }
 
-    fun isKineticHapticsEnabled(): Boolean {
-        return sharedPrefs.getBoolean(KEY_KINETIC_HAPTICS_ENABLED, false)
+    fun isKineticHapticsEnabled(target: WallpaperTarget = WallpaperTarget.HOME): Boolean {
+        return sharedPrefs.getBoolean(kineticHapticsEnabledKey(target), false)
     }
 
     fun setUndead(isUndead: Boolean) {

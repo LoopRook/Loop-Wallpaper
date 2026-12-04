@@ -156,7 +156,7 @@ class SettingsFragment : Fragment() {
                     sharedViewModel.selectedVideoUri == uri
                 } else {
                     sharedViewModel.selectedVideoUri == uri &&
-                            preferencesManager.getActiveVideoUri(WallpaperTarget.HOME) == uri.toString()
+                        preferencesManager.getActiveVideoUri(WallpaperTarget.HOME) == uri.toString()
                 }
                 val needsRecovery = videoPreviewController?.needsRecovery == true
 
@@ -213,14 +213,26 @@ class SettingsFragment : Fragment() {
                         }
 
                         is WallpaperEvent.WallpaperApplied -> {
-                            if (event.isSplit) {
-                                PreferencesManager.setPreSessionHomeUri(null)
+                            if (!event.isSplit) {
+                                sharedViewModel.clearDrafts()
+                            } else {
+                                PreferencesManager.setPreSessionHomeConfig(null)
+                                val assigned = resolveAssignedTarget(sharedViewModel.selectedVideoUri)
+                                if (assigned != null) {
+                                    sharedViewModel.loadDraftFrom(preferencesManager, assigned)
+                                    populateSettingsControls()
+                                }
                             }
                             refreshScreenAssignments()
                         }
 
                         is WallpaperEvent.LockScreenModeChanged,
-                        is WallpaperEvent.VideoUriChanged -> refreshScreenAssignments()
+                        is WallpaperEvent.VideoUriChanged -> {
+                            if (!preferencesManager.isSplitWallpaperActive()) {
+                                sharedViewModel.clearDrafts()
+                            }
+                            refreshScreenAssignments()
+                        }
 
                         else -> Unit
                     }
@@ -240,6 +252,22 @@ class SettingsFragment : Fragment() {
 
     }
 
+    /**
+     * Resolves which live screen ([WallpaperTarget]) owns the currently previewed video,
+     * or `null` when split mode is active and an unassigned video is staged for application.
+     */
+    private fun resolveAssignedTarget(selectedUri: Uri?): WallpaperTarget? {
+        if (!preferencesManager.isSplitWallpaperActive()) return WallpaperTarget.HOME
+        val selectedStr = selectedUri?.toString() ?: return null
+        val homeStr = preferencesManager.getActiveVideoUri(WallpaperTarget.HOME)
+        val lockStr = preferencesManager.getActiveVideoUri(WallpaperTarget.LOCK)
+        return when {
+            selectedStr == lockStr && lockStr != homeStr -> WallpaperTarget.LOCK
+            selectedStr == homeStr -> WallpaperTarget.HOME
+            else -> null
+        }
+    }
+
     private fun refreshScreenAssignments() {
         playlistController?.updateScreenAssignments(
             homeUri = preferencesManager.getActiveVideoUri(WallpaperTarget.HOME),
@@ -256,34 +284,40 @@ class SettingsFragment : Fragment() {
      * @param uri The URI of the new video file.
      * @param forceChange Whether to save directly to Home preferences and notify the service.
      */
-    private suspend fun updateVideoSource(uri: Uri, forceChange: Boolean, isManualTap: Boolean = false) {
+    private suspend fun updateVideoSource(
+        uri: Uri,
+        forceChange: Boolean,
+        isManualTap: Boolean = false
+    ) {
         val currentTime = System.currentTimeMillis()
         val debounceThreshold = if (isManualTap) DEBOUNCE_MANUAL_TAP_MS else DEBOUNCE_PAGINATION_MS
         if (currentTime - lastUpdateVideoSourceTime < debounceThreshold) {
-            // FileLogger.w(tag, "updateVideoSource debounced! Ignoring rapid clicks.")
             return
         }
         lastUpdateVideoSourceTime = currentTime
 
-
-        // Store the new video URI as a shared value
         sharedViewModel.selectedVideoUri = uri
-
-        // Update the active video highlight in the adapter
         playlistController?.setActiveVideoUri(uri.toString())
-        // Only spawn a new player if the user actively clicked
-        // If the app is booting up, onResume will handle it
+
         if (isResumed) {
             videoPreviewController?.loadVideo(uri)
         }
 
-        // Save the preference and notify the service to reload the video from that value
         if (forceChange) {
             withContext(Dispatchers.IO) {
                 preferencesManager.saveActiveVideoUri(uri.toString(), WallpaperTarget.HOME)
                 preferencesManager.saveAnchorVideoUri(uri.toString(), WallpaperTarget.HOME)
             }
             WallpaperEventBus.emit(WallpaperEvent.VideoUriChanged(WallpaperTarget.HOME))
+        } else if (preferencesManager.isSplitWallpaperActive()) {
+            val assigned = resolveAssignedTarget(uri)
+            if (assigned != null) {
+                sharedViewModel.loadDraftFrom(preferencesManager, assigned)
+                populateSettingsControls()
+            } else if (sharedViewModel.draftPlaybackMode == null) {
+                sharedViewModel.loadDraftFrom(preferencesManager, WallpaperTarget.HOME)
+                populateSettingsControls()
+            }
         }
         refreshScreenAssignments()
     }
@@ -318,55 +352,40 @@ class SettingsFragment : Fragment() {
     }
 
     /**
-     * Update all Buttons/Switches to match Preferences.
-     * Calling this BEFORE listeners prevents accidental triggers.
+     * Populates all settings controls (Playback Mode, Start Time, Status Bar,
+     * Undead Affects, and Parallax) from active drafts (when split) or Home preferences.
      */
-    private suspend fun syncUiState(savedInstanceState: Bundle? = null) {
-        // SET to avoid overriding
+    private fun populateSettingsControls() {
+        val wasUpdating = isUpdatingUi
         isUpdatingUi = true
-
         try {
-
-            // Playback Mode
-            when (preferencesManager.getPlaybackMode()) {
+            val playbackMode = sharedViewModel.draftPlaybackMode
+                ?: preferencesManager.getPlaybackMode(WallpaperTarget.HOME)
+            when (playbackMode) {
                 PlaybackMode.LOOP -> binding.playbackModeGroup.check(binding.playbackModeLoop.id)
                 PlaybackMode.ONE_SHOT -> binding.playbackModeGroup.check(binding.playbackModeOneshot.id)
                 PlaybackMode.LOOP_ALL -> binding.playbackModeGroup.check(binding.playbackModeLoopAll.id)
                 PlaybackMode.SHUFFLE -> binding.playbackModeGroup.check(binding.playbackModeShuffle.id)
             }
 
-            // Start Time
-            when (preferencesManager.getStartTime()) {
+            val startTime = sharedViewModel.draftStartTime
+                ?: preferencesManager.getStartTime(WallpaperTarget.HOME)
+            when (startTime) {
                 StartTime.RESUME -> binding.startTimeGroup.check(binding.startTimeResume.id)
                 StartTime.RESTART -> binding.startTimeGroup.check(binding.startTimeRestart.id)
                 StartTime.RANDOM -> binding.startTimeGroup.check(binding.startTimeRandom.id)
             }
 
-            // StatusBar Color
-            when (preferencesManager.getStatusBarColor()) {
+            val statusBarColor = sharedViewModel.draftStatusBarColor
+                ?: preferencesManager.getStatusBarColor(WallpaperTarget.HOME)
+            when (statusBarColor) {
                 StatusBarColor.AUTO -> binding.statusBarColorGroup.check(binding.statusBarAuto.id)
                 StatusBarColor.DARK -> binding.statusBarColorGroup.check(binding.statusBarDark.id)
                 StatusBarColor.LIGHT -> binding.statusBarColorGroup.check(binding.statusBarLight.id)
             }
 
-            // Load Video Preview and set the video as selected
-            val isSplit = preferencesManager.isSplitWallpaperActive()
-            val homeUri = preferencesManager.getActiveVideoUri(WallpaperTarget.HOME)
-            val lockUri = preferencesManager.getActiveVideoUri(WallpaperTarget.LOCK)
-            if (!isSplit) {
-                sharedViewModel.selectedVideoUri = homeUri?.toUri()
-                if (PreferencesManager.getPreSessionHomeUri() == null) {
-                    PreferencesManager.setPreSessionHomeUri(homeUri)
-                }
-            } else {
-                PreferencesManager.setPreSessionHomeUri(null)
-                if (sharedViewModel.selectedVideoUri == null) {
-                    sharedViewModel.selectedVideoUri = (homeUri ?: lockUri)?.toUri()
-                }
-            }
-
-            // Undead Affects
-            val currentEffect = preferencesManager.getKineticEffectType()
+            val currentEffect = sharedViewModel.draftKineticEffectType
+                ?: preferencesManager.getKineticEffectType(WallpaperTarget.HOME)
             when (currentEffect) {
                 KineticEffectType.NONE -> binding.chipKineticNone.isChecked = true
                 KineticEffectType.SEISMIC_JOLT -> binding.chipKineticJolt.isChecked = true
@@ -376,32 +395,78 @@ class SettingsFragment : Fragment() {
             }
             val hasActiveEffect = currentEffect != KineticEffectType.NONE
             binding.layoutKineticSubSettings.visibility = if (hasActiveEffect) View.VISIBLE else View.GONE
-            binding.sliderKineticStrength.value = preferencesManager.getKineticIntensity()
-            binding.switchKineticHaptics.isChecked = preferencesManager.isKineticHapticsEnabled()
+            binding.sliderKineticStrength.value = sharedViewModel.draftKineticIntensity
+                ?: preferencesManager.getKineticIntensity(WallpaperTarget.HOME)
+            binding.switchKineticHaptics.isChecked = sharedViewModel.draftKineticHapticsEnabled
+                ?: preferencesManager.isKineticHapticsEnabled(WallpaperTarget.HOME)
 
-            // Experimental Parallax
-            val isParallaxEnabled = preferencesManager.isParallaxEnabled()
+            val isParallaxEnabled = sharedViewModel.draftParallaxEnabled
+                ?: preferencesManager.isParallaxEnabled(WallpaperTarget.HOME)
             binding.switchParallax.isChecked = isParallaxEnabled
-            binding.sliderParallaxStrength.value = preferencesManager.getParallaxStrength()
+            binding.sliderParallaxStrength.value = sharedViewModel.draftParallaxStrength
+                ?: preferencesManager.getParallaxStrength(WallpaperTarget.HOME)
             binding.layoutParallaxStrength.visibility = if (isParallaxEnabled) View.VISIBLE else View.GONE
+        } finally {
+            isUpdatingUi = wasUpdating
+        }
+    }
 
-            // Sync or Restore Accordion States
-            val hasCustomGlobalSettings = preferencesManager.getStartTime() != StartTime.RESUME ||
-                    preferencesManager.getStatusBarColor() != StatusBarColor.AUTO
+    /**
+     * Update all Buttons/Switches to match Preferences.
+     * Calling this BEFORE listeners prevents accidental triggers.
+     */
+    private suspend fun syncUiState(savedInstanceState: Bundle? = null) {
+        isUpdatingUi = true
+
+        try {
+            val isSplit = preferencesManager.isSplitWallpaperActive()
+            val homeUri = preferencesManager.getActiveVideoUri(WallpaperTarget.HOME)
+            val lockUri = preferencesManager.getActiveVideoUri(WallpaperTarget.LOCK)
+
+            if (!isSplit) {
+                sharedViewModel.clearDrafts()
+                sharedViewModel.selectedVideoUri = homeUri?.toUri()
+                if (PreferencesManager.getPreSessionHomeConfig() == null) {
+                    PreferencesManager.setPreSessionHomeConfig(
+                        preferencesManager.readScreenConfig(WallpaperTarget.HOME)
+                    )
+                }
+            } else {
+                PreferencesManager.setPreSessionHomeConfig(null)
+                if (sharedViewModel.selectedVideoUri == null) {
+                    sharedViewModel.selectedVideoUri = (homeUri ?: lockUri)?.toUri()
+                }
+                val initialTarget = resolveAssignedTarget(sharedViewModel.selectedVideoUri)
+                    ?: WallpaperTarget.HOME
+                if (sharedViewModel.draftPlaybackMode == null) {
+                    sharedViewModel.loadDraftFrom(preferencesManager, initialTarget)
+                }
+            }
+
+            populateSettingsControls()
+
+            val effectiveStartTime = sharedViewModel.draftStartTime
+                ?: preferencesManager.getStartTime(WallpaperTarget.HOME)
+            val effectiveStatusBar = sharedViewModel.draftStatusBarColor
+                ?: preferencesManager.getStatusBarColor(WallpaperTarget.HOME)
+            val effectiveKinetic = sharedViewModel.draftKineticEffectType
+                ?: preferencesManager.getKineticEffectType(WallpaperTarget.HOME)
+            val effectiveParallax = sharedViewModel.draftParallaxEnabled
+                ?: preferencesManager.isParallaxEnabled(WallpaperTarget.HOME)
+
+            val hasCustomGlobalSettings = effectiveStartTime != StartTime.RESUME ||
+                    effectiveStatusBar != StatusBarColor.AUTO
             accordionController?.restoreOrInitialize(
                 savedInstanceState = savedInstanceState,
                 defaultGlobal = hasCustomGlobalSettings,
-                defaultUndeadAffects = hasActiveEffect,
-                defaultParallax = isParallaxEnabled
+                defaultUndeadAffects = effectiveKinetic != KineticEffectType.NONE,
+                defaultParallax = effectiveParallax
             )
 
-            // Regardless of having a selected video or not, we need to load the recent files
-            // into the RecyclerView adapter ONCE during UI initialization.
             playlistController?.loadRecentFiles(performMaintenance = false)
         } finally {
             isUpdatingUi = false
         }
-
     }
 
 
@@ -450,11 +515,6 @@ class SettingsFragment : Fragment() {
 
 
     private fun setupListeners() {
-        // Helper to broadcast changes
-        fun notifySettingsChanged() {
-            WallpaperEventBus.emit(WallpaperEvent.PlaybackModeChanged)
-        }
-
         // Playback Mode
         binding.playbackModeLoop.preventDoubleInput()
         binding.playbackModeOneshot.preventDoubleInput()
@@ -466,7 +526,6 @@ class SettingsFragment : Fragment() {
             accordionController?.dismissNewBadge(AccordionType.GLOBAL_SETTINGS)
 
             val checkedId = checkedIds[0] // Get the single selected ID
-
             val newMode = when (checkedId) {
                 binding.playbackModeOneshot.id -> PlaybackMode.ONE_SHOT
                 binding.playbackModeLoopAll.id -> PlaybackMode.LOOP_ALL
@@ -474,27 +533,33 @@ class SettingsFragment : Fragment() {
                 else -> PlaybackMode.LOOP
             }
 
-            preferencesManager.setPlaybackMode(newMode)
+            val isSplit = preferencesManager.isSplitWallpaperActive()
+            if (isSplit) {
+                sharedViewModel.draftPlaybackMode = newMode
+            }
+            val liveTarget = resolveAssignedTarget(sharedViewModel.selectedVideoUri)
+            if (liveTarget != null) {
+                preferencesManager.setPlaybackMode(newMode, liveTarget)
 
-            // Forcing an update to current uri in case we switch back from playlist to single video.
-            // When split mode is active, switching Playback Mode keeps the current Home/Lock assignments intact.
-            if (!preferencesManager.isSplitWallpaperActive()) {
+                // Forcing an update to current uri in case we switch back from playlist to single video.
+                // We use the adapter's highlighted URI to guarantee the background service plays
+                // the exact video the user is currently looking at in the UI list.
                 val highlightedUri = playlistController?.currentVideoUriString
                 if (!highlightedUri.isNullOrEmpty()) {
                     sharedViewModel.selectedVideoUri = highlightedUri.toUri()
-                    preferencesManager.saveActiveVideoUri(highlightedUri, WallpaperTarget.HOME)
-                    preferencesManager.saveAnchorVideoUri(highlightedUri, WallpaperTarget.HOME)
+                    preferencesManager.saveActiveVideoUri(highlightedUri, liveTarget)
+                    preferencesManager.saveAnchorVideoUri(highlightedUri, liveTarget)
                 } else {
                     val currentSelectedUri = sharedViewModel.selectedVideoUri?.toString()
-                        ?: preferencesManager.getActiveVideoUri(WallpaperTarget.HOME)
+                        ?: preferencesManager.getActiveVideoUri(liveTarget)
                     if (currentSelectedUri != null) {
-                        preferencesManager.saveActiveVideoUri(currentSelectedUri, WallpaperTarget.HOME)
-                        preferencesManager.saveAnchorVideoUri(currentSelectedUri, WallpaperTarget.HOME)
+                        preferencesManager.saveActiveVideoUri(currentSelectedUri, liveTarget)
+                        preferencesManager.saveAnchorVideoUri(currentSelectedUri, liveTarget)
                     }
                 }
-            }
 
-            notifySettingsChanged()
+                WallpaperEventBus.emit(WallpaperEvent.PlaybackModeChanged(liveTarget))
+            }
         }
 
         // StartTime preference
@@ -506,21 +571,24 @@ class SettingsFragment : Fragment() {
             accordionController?.dismissNewBadge(AccordionType.GLOBAL_SETTINGS)
 
             val checkedId = checkedIds[0] // Get the single selected ID
-
             val newMode = when (checkedId) {
                 binding.startTimeRestart.id -> StartTime.RESTART
                 binding.startTimeRandom.id -> StartTime.RANDOM
                 else -> StartTime.RESUME
             }
-            preferencesManager.saveStartTime(newMode)
+            if (preferencesManager.isSplitWallpaperActive()) {
+                sharedViewModel.draftStartTime = newMode
+            }
+            val liveTarget = resolveAssignedTarget(sharedViewModel.selectedVideoUri)
+            if (liveTarget != null) {
+                preferencesManager.saveStartTime(newMode, liveTarget)
+                WallpaperEventBus.emit(WallpaperEvent.PlaybackModeChanged(liveTarget))
+            }
 
             if (newMode == StartTime.RANDOM && !randomStartTimeWarned) {
                 Toast.makeText(requireContext(), R.string.warning_random_start_time_delay, Toast.LENGTH_LONG).show()
                 randomStartTimeWarned = true
             }
-
-            // Specific event sent to apply
-            WallpaperEventBus.emit(WallpaperEvent.PlaybackModeChanged)
         }
 
         // StatusBar Color
@@ -532,21 +600,25 @@ class SettingsFragment : Fragment() {
             accordionController?.dismissNewBadge(AccordionType.GLOBAL_SETTINGS)
 
             val checkedId = checkedIds[0] // Get the single selected ID
-
             val newMode = when (checkedId) {
                 binding.statusBarDark.id -> StatusBarColor.DARK
                 binding.statusBarLight.id -> StatusBarColor.LIGHT
                 else -> StatusBarColor.AUTO
             }
-            preferencesManager.saveStatusBarColor(newMode)
+            if (preferencesManager.isSplitWallpaperActive()) {
+                sharedViewModel.draftStatusBarColor = newMode
+            }
+            val liveTarget = resolveAssignedTarget(sharedViewModel.selectedVideoUri)
+            if (liveTarget != null) {
+                preferencesManager.saveStatusBarColor(newMode, liveTarget)
+                // Specific event sent to not reload video
+                WallpaperEventBus.emit(WallpaperEvent.StatusBarColorChanged(liveTarget))
+            }
 
             if (newMode != StatusBarColor.AUTO && !statusBarColorWarned) {
                 Toast.makeText(requireContext(), R.string.warning_status_bar_oem, Toast.LENGTH_SHORT).show()
                 statusBarColorWarned = true
             }
-
-            // Specific event sent to not reload video
-            WallpaperEventBus.emit(WallpaperEvent.StatusBarColorChanged)
         }
 
 
@@ -556,7 +628,13 @@ class SettingsFragment : Fragment() {
             if (isUpdatingUi) return@setOnCheckedChangeListener
             accordionController?.dismissNewBadge(AccordionType.PARALLAX)
 
-            preferencesManager.setParallaxEnabled(isChecked)
+            if (preferencesManager.isSplitWallpaperActive()) {
+                sharedViewModel.draftParallaxEnabled = isChecked
+            }
+            val liveTarget = resolveAssignedTarget(sharedViewModel.selectedVideoUri)
+            if (liveTarget != null) {
+                preferencesManager.setParallaxEnabled(isChecked, liveTarget)
+            }
 
             // Animation
             TransitionManager.beginDelayedTransition(binding.root as ViewGroup)
@@ -564,8 +642,8 @@ class SettingsFragment : Fragment() {
             // Changing visibility will make TransitionManager animate
             binding.layoutParallaxStrength.visibility = if (isChecked) View.VISIBLE else View.GONE
 
-            if (!isChecked) {
-                WallpaperEventBus.emit(WallpaperEvent.ParallaxChanged)
+            if (!isChecked && liveTarget != null) {
+                WallpaperEventBus.emit(WallpaperEvent.ParallaxChanged(liveTarget))
             }
         }
 
@@ -579,7 +657,13 @@ class SettingsFragment : Fragment() {
 
             override fun onStopTrackingTouch(slider: com.google.android.material.slider.Slider) {
                 accordionController?.dismissNewBadge(AccordionType.PARALLAX)
-                preferencesManager.setParallaxStrength(slider.value)
+                if (preferencesManager.isSplitWallpaperActive()) {
+                    sharedViewModel.draftParallaxStrength = slider.value
+                }
+                val liveTarget = resolveAssignedTarget(sharedViewModel.selectedVideoUri)
+                if (liveTarget != null) {
+                    preferencesManager.setParallaxStrength(slider.value, liveTarget)
+                }
                 // No need to broadcast here. The Engine reads the preference live
                 // inside onOffsetsChanged(), so the strength updates instantly on next swipe
             }
@@ -602,13 +686,18 @@ class SettingsFragment : Fragment() {
                 else -> KineticEffectType.NONE
             }
 
-            preferencesManager.setKineticEffectType(selectedType)
+            if (preferencesManager.isSplitWallpaperActive()) {
+                sharedViewModel.draftKineticEffectType = selectedType
+            }
+            val liveTarget = resolveAssignedTarget(sharedViewModel.selectedVideoUri)
+            if (liveTarget != null) {
+                preferencesManager.setKineticEffectType(selectedType, liveTarget)
+                WallpaperEventBus.emit(WallpaperEvent.KineticSettingsChanged(liveTarget))
+            }
 
             TransitionManager.beginDelayedTransition(binding.root as ViewGroup)
             binding.layoutKineticSubSettings.visibility =
                 if (selectedType != KineticEffectType.NONE) View.VISIBLE else View.GONE
-
-            WallpaperEventBus.emit(WallpaperEvent.KineticSettingsChanged)
         }
 
         // Affect Strength Slider
@@ -621,8 +710,14 @@ class SettingsFragment : Fragment() {
 
             override fun onStopTrackingTouch(slider: com.google.android.material.slider.Slider) {
                 accordionController?.dismissNewBadge(AccordionType.UNDEAD_AFFECTS)
-                preferencesManager.setKineticIntensity(slider.value)
-                WallpaperEventBus.emit(WallpaperEvent.KineticSettingsChanged)
+                if (preferencesManager.isSplitWallpaperActive()) {
+                    sharedViewModel.draftKineticIntensity = slider.value
+                }
+                val liveTarget = resolveAssignedTarget(sharedViewModel.selectedVideoUri)
+                if (liveTarget != null) {
+                    preferencesManager.setKineticIntensity(slider.value, liveTarget)
+                    WallpaperEventBus.emit(WallpaperEvent.KineticSettingsChanged(liveTarget))
+                }
             }
         })
 
@@ -631,11 +726,17 @@ class SettingsFragment : Fragment() {
         binding.switchKineticHaptics.setOnCheckedChangeListener { _, isChecked ->
             if (isUpdatingUi) return@setOnCheckedChangeListener
             accordionController?.dismissNewBadge(AccordionType.UNDEAD_AFFECTS)
-            preferencesManager.setKineticHapticsEnabled(isChecked)
+            if (preferencesManager.isSplitWallpaperActive()) {
+                sharedViewModel.draftKineticHapticsEnabled = isChecked
+            }
+            val liveTarget = resolveAssignedTarget(sharedViewModel.selectedVideoUri)
+            if (liveTarget != null) {
+                preferencesManager.setKineticHapticsEnabled(isChecked, liveTarget)
+                WallpaperEventBus.emit(WallpaperEvent.KineticSettingsChanged(liveTarget))
+            }
             if (isChecked) {
                 HapticHelper.performDualShortFeedback(requireContext())
             }
-            WallpaperEventBus.emit(WallpaperEvent.KineticSettingsChanged)
         }
 
 
@@ -793,6 +894,7 @@ class SettingsFragment : Fragment() {
                     is VideoFileManager.CopyResult.Success -> {
                         val copiedFile = copyResult.file
                         val originalName = copyResult.originalName
+                        val targetPage = playlistController?.currentPage ?: 0
 
                         // Immediately save the VideoSettings with the displayName and current page
                         withContext(Dispatchers.IO) {
@@ -800,7 +902,7 @@ class SettingsFragment : Fragment() {
                                 it.copy(
                                     displayName = originalName,
                                     expectedFileSize = copiedFile.length(),
-                                    page = playlistController?.currentPage ?: 0
+                                    page = targetPage
                                 )
                             }
                         }
@@ -815,12 +917,9 @@ class SettingsFragment : Fragment() {
                         // Load the new file into the RecyclerView
                         playlistController?.loadRecentFiles()
 
-                        // Update the current video (now that the file is in the adapter)
-                        updateVideoSource(
-                            savedFileUri,
-                            forceChange = !preferencesManager.isSplitWallpaperActive(),
-                            isManualTap = true
-                        ) // Automatically set as active wallpaper unless split mode is staging
+                        // In unified mode, automatically update Home as active wallpaper; in split mode, stage in preview
+                        val isSplit = preferencesManager.isSplitWallpaperActive()
+                        updateVideoSource(savedFileUri, forceChange = !isSplit, isManualTap = true)
 
                         // Notifies the service of a change in the playlist
                         WallpaperEventBus.emit(WallpaperEvent.PlaylistReordered)
@@ -936,8 +1035,11 @@ class SettingsFragment : Fragment() {
         val lockUriString = preferencesManager.getActiveVideoUri(WallpaperTarget.LOCK)
 
         if (!isSplit) {
-            if (PreferencesManager.getPreSessionHomeUri() == null) {
-                PreferencesManager.setPreSessionHomeUri(homeUriString)
+            sharedViewModel.clearDrafts()
+            if (PreferencesManager.getPreSessionHomeConfig() == null) {
+                PreferencesManager.setPreSessionHomeConfig(
+                    preferencesManager.readScreenConfig(WallpaperTarget.HOME)
+                )
             }
             // Snapshot Sync: Pull the latest active video from the background service when the UI opens.
             if (!homeUriString.isNullOrEmpty()) {
@@ -952,7 +1054,7 @@ class SettingsFragment : Fragment() {
                 }
             }
         } else {
-            PreferencesManager.setPreSessionHomeUri(null)
+            PreferencesManager.setPreSessionHomeConfig(null)
             val currentSelected = sharedViewModel.selectedVideoUri
             val currentPath = currentSelected?.path
             val isCurrentValid = currentPath != null && File(currentPath).let { it.exists() && it.isFile }
@@ -962,6 +1064,11 @@ class SettingsFragment : Fragment() {
                 playlistController?.setActiveVideoUri(fallbackUri?.toString())
             } else {
                 playlistController?.setActiveVideoUri(currentSelected.toString())
+            }
+            val assigned = resolveAssignedTarget(sharedViewModel.selectedVideoUri)
+            if (assigned != null) {
+                sharedViewModel.loadDraftFrom(preferencesManager, assigned)
+                populateSettingsControls()
             }
         }
 
@@ -1014,7 +1121,7 @@ class SettingsFragment : Fragment() {
     override fun onStop() {
         super.onStop()
         if (!sharedViewModel.isLaunchingWallpaperPicker && !preferencesManager.isSplitWallpaperActive()) {
-            PreferencesManager.setPreSessionHomeUri(null)
+            PreferencesManager.setPreSessionHomeConfig(null)
         }
     }
 
