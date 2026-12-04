@@ -63,11 +63,11 @@ class MainActivity : AppCompatActivity() {
             sharedViewModel.isLaunchingWallpaperPicker = false
             clearStagedPreviewJob?.cancel()
             if (result.resultCode == Activity.RESULT_CANCELED) {
-                PreferencesManager.setStagedPreviewUri(null)
+                PreferencesManager.setStagedPreviewConfig(null)
             } else {
                 clearStagedPreviewJob = lifecycleScope.launch {
                     delay(1500L)
-                    PreferencesManager.setStagedPreviewUri(null)
+                    PreferencesManager.setStagedPreviewConfig(null)
                 }
             }
         }
@@ -101,12 +101,11 @@ class MainActivity : AppCompatActivity() {
 
                 if (videoUri != null) {
                     clearStagedPreviewJob?.cancel()
-                    val uriString = videoUri.toString()
-                    PreferencesManager.setStagedPreviewUri(uriString)
+                    val stagedConfig = sharedViewModel.buildStagedConfig(preferencesManager, videoUri)
+                    PreferencesManager.setStagedPreviewConfig(stagedConfig)
 
                     if (!preferencesManager.isSplitWallpaperActive() && Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                        preferencesManager.saveActiveVideoUri(uriString, WallpaperTarget.HOME)
-                        preferencesManager.saveAnchorVideoUri(uriString, WallpaperTarget.HOME)
+                        preferencesManager.writeScreenConfig(WallpaperTarget.HOME, stagedConfig)
                         WallpaperEventBus.emit(WallpaperEvent.VideoUriChanged(WallpaperTarget.HOME))
                     }
 

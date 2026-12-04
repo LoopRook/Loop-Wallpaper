@@ -9,12 +9,12 @@ import org.maocide.undeadwallpaper.model.WallpaperTarget
  */
 sealed interface WallpaperEvent {
     data class VideoUriChanged(val target: WallpaperTarget = WallpaperTarget.HOME) : WallpaperEvent
-    data object PlaybackModeChanged : WallpaperEvent
+    data class PlaybackModeChanged(val target: WallpaperTarget = WallpaperTarget.HOME) : WallpaperEvent
     data object PlaylistReordered : WallpaperEvent
     data class VideoSettingsChanged(val fileName: String) : WallpaperEvent
-    data object ParallaxChanged : WallpaperEvent
-    data object KineticSettingsChanged : WallpaperEvent
-    data object StatusBarColorChanged : WallpaperEvent
+    data class ParallaxChanged(val target: WallpaperTarget = WallpaperTarget.HOME) : WallpaperEvent
+    data class KineticSettingsChanged(val target: WallpaperTarget = WallpaperTarget.HOME) : WallpaperEvent
+    data class StatusBarColorChanged(val target: WallpaperTarget = WallpaperTarget.HOME) : WallpaperEvent
     data class WallpaperApplied(val target: WallpaperTarget, val isSplit: Boolean) : WallpaperEvent
     data object LockScreenModeChanged : WallpaperEvent
 }
