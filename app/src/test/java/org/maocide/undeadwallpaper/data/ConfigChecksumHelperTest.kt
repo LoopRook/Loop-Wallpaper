@@ -4,6 +4,7 @@ import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
 import kotlinx.serialization.encodeToString
+import org.maocide.undeadwallpaper.model.WallpaperTarget
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 
@@ -97,5 +98,32 @@ class ConfigChecksumHelperTest {
 
         assertTrue(helper.verifyChecksum(newJson, uri, newChecksum))
         assertFalse(helper.verifyChecksum(newJson, uri, legacyChecksum))
+    }
+
+    @Test
+    fun testTargetSpecificChecksumsPreserveHomeCompatAndIsolateLock() {
+        helper.generateHardwareKey()
+        val playlistJson = "[{\"fileName\":\"video.mp4\"}]"
+        val uri = "file:///data/user/0/video.mp4"
+
+        // HOME target checksum must remain bit-for-bit identical to legacy v1 computeChecksum
+        val legacyHomeChecksum = helper.computeChecksum(playlistJson, uri)
+        val targetHomeChecksum = helper.computeChecksumForTarget(playlistJson, uri, WallpaperTarget.HOME)
+        assertEquals(legacyHomeChecksum, targetHomeChecksum)
+        assertTrue(helper.verifyChecksumForTarget(playlistJson, uri, legacyHomeChecksum, WallpaperTarget.HOME))
+
+        // LOCK target uses distinct domain tag, rejects cross-target replay, and supports unified playlist (null playlistJson)
+        val lockChecksum = helper.computeChecksumForTarget(null, uri, WallpaperTarget.LOCK)
+        val legacyHomeWithoutPlaylist = helper.computeChecksum(null, uri)
+        assertNotEquals(legacyHomeWithoutPlaylist, lockChecksum)
+        assertTrue(helper.verifyChecksumForTarget(null, uri, lockChecksum, WallpaperTarget.LOCK))
+        assertFalse(helper.verifyChecksumForTarget(null, uri, legacyHomeWithoutPlaylist, WallpaperTarget.LOCK))
+        assertFalse(helper.verifyChecksumForTarget(null, uri, lockChecksum, WallpaperTarget.HOME))
+
+        val lockWithPlaylistChecksum = helper.computeChecksumForTarget(playlistJson, uri, WallpaperTarget.LOCK)
+        assertNotEquals(legacyHomeChecksum, lockWithPlaylistChecksum)
+        assertTrue(helper.verifyChecksumForTarget(playlistJson, uri, lockWithPlaylistChecksum, WallpaperTarget.LOCK))
+        assertFalse(helper.verifyChecksumForTarget(playlistJson, uri, legacyHomeChecksum, WallpaperTarget.LOCK))
+        assertFalse(helper.verifyChecksumForTarget(playlistJson, uri, lockWithPlaylistChecksum, WallpaperTarget.HOME))
     }
 }

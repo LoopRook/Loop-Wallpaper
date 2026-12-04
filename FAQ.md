@@ -7,12 +7,13 @@
 * **The Fix:** UndeadWallpaper has a built-in "Allow Background Performance" card. Tap "Fix" and follow the instructions to jump into your settings.
 * **Crucial Step:** Do _not_ just flip the main background toggle. You must actively tap into the app's battery settings and select **Unrestricted** (or "Don't Optimize"). Once you untether it, the warning card will disappear.
 
-**Q: Can I set a different video for the Lock Screen and the Home Screen?**
+**Q: Can I set a different video (or separate playlist) for the Lock Screen and the Home Screen?**
 
-**A:** **No.** Android’s native Live Wallpaper API has a fundamental architectural disconnect: while the system picker lets you manually assign services to Home or Lock, an app cannot programmatically target a specific screen or even query which screen a running `WallpaperService` is bound to (a gap that remains unfixed through Android 17).
+**A:** **Yes, on Android 14+.** UndeadWallpaper uses Android's native **Home screen / Lock screen / Home screen and lock screen** chooser via `getWallpaperFlags()` and Android 16's `WallpaperDescription`:
 
-* **Why Dual-Service Workarounds Fail:** Supporting both from one app requires hardcoding two duplicate `WallpaperService` stubs, alternating video bindings blindly, and dumping users into Android's confusing system picker to guess which service goes where—usually limited to one static clip per screen.
-* **Hardware Decoder Exhaustion:** Running two concurrent video playlists inside one app process/VM collides directly over hardware `MediaCodec` decoders, triggering frame freezes and decoder starvation whenever the OS switches between Lock and Home. *(Two isolated app VMs handle dual hardware decoding cleaner than jamming duplicated services into one package.)* Until Android exposes a unified multi-target Live Wallpaper API, UndeadWallpaper remains focused on one deterministic, decoder-safe pipeline.
+1. Select a video (or organize videos into separate **Playlist Slots** such as `Slot 01` and `Slot 02`) and adjust any per-video transforms.
+2. Tap the **Set Wallpaper** button and choose **Home screen** or **Lock screen** in Android's system picker (or **Home screen and lock screen** to go back to using one shared wallpaper).
+3. When split, your playlist shows subtle `HOME` and `LOCK` badges on the active videos, and each screen plays from the Playlist Slot containing its assigned video—giving both screens completely independent playlists, per-video transforms, and Material You colors while releasing the hidden Lock decoder shortly after hiding. On Android 12–13, both screens share the single active wallpaper configuration.
 
 **Q: How do Undead Affects work? Why don\'t they trigger on some phones?**
 

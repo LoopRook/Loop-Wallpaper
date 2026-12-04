@@ -5,4 +5,5 @@ import androidx.lifecycle.ViewModel
 
 class SettingsViewModel : ViewModel() {
     var selectedVideoUri: Uri? = null
+    var isLaunchingWallpaperPicker: Boolean = false
 }

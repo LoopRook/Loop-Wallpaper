@@ -1,13 +1,15 @@
 package org.maocide.undeadwallpaper.data
 
 import org.maocide.undeadwallpaper.model.PlaybackMode
+import org.maocide.undeadwallpaper.model.VideoSettings
+import org.maocide.undeadwallpaper.model.WallpaperTarget
 
 import android.content.Context
 import android.net.Uri
 import org.maocide.undeadwallpaper.utils.FileLogger
 
 import java.io.File
-import kotlin.random.Random
+import java.util.EnumMap
 import androidx.core.net.toUri
 
 /**
@@ -21,28 +23,32 @@ class PlaylistManager(
 ) {
     private val TAG = javaClass.simpleName
 
-    // In-memory state for maintaining a true non-repeating shuffle sequence
-    private var shuffledIndices: List<Int>? = null
-    private var lastActivePage: Int = 0
+    // Per-target in-memory state for maintaining true non-repeating shuffle sequences
+    private val shuffledIndicesMap = EnumMap<WallpaperTarget, List<Int>>(WallpaperTarget::class.java)
+    private val lastActivePageMap = EnumMap<WallpaperTarget, Int>(WallpaperTarget::class.java)
 
     /**
-     * Returns a list of valid URIs for all items in the playlist.
+     * Returns a list of valid URIs for all items in the playlist for [target].
      * If a file does not exist on disk, it is excluded.
      */
-    suspend fun getPlaylistUris(): List<String> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    suspend fun getPlaylistUris(
+        target: WallpaperTarget = WallpaperTarget.HOME,
+        activeUriOverride: String? = null
+    ): List<String> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         val playlistSettings = prefs.getPlaylistSettings()
 
-        // Decouple Engine playback page from UI scroll state
-        // Find which page the currently active video belongs to, and play that page
-        val activeVideoFileName = prefs.getActiveVideoUri()?.toUri()?.lastPathSegment
+        // Decouple Engine playback page from UI scroll state:
+        // Play the Slot containing the active video for this target (Home or Lock).
+        val activeVideoFileName = (activeUriOverride ?: prefs.getActiveVideoUri(target))
+            ?.toUri()?.lastPathSegment
         val activePage = playlistSettings.find { it.fileName == activeVideoFileName }?.page ?: 0
 
         val pagedSettings = playlistSettings.filter { it.page == activePage }
 
-        // If playlist size changes or page changes, invalidate the shuffle cache
-        if (shuffledIndices?.size != pagedSettings.size || lastActivePage != activePage) {
-            shuffledIndices = null
-            lastActivePage = activePage
+        // If playlist size changes or page changes, invalidate the shuffle cache for this target
+        if (shuffledIndicesMap[target]?.size != pagedSettings.size || lastActivePageMap[target] != activePage) {
+            shuffledIndicesMap.remove(target)
+            lastActivePageMap[target] = activePage
         }
 
         if (pagedSettings.isEmpty()) {
@@ -72,25 +78,32 @@ class PlaylistManager(
     }
 
     /**
-     * Returns the cached shuffled order for the playlist.
+     * Returns the cached shuffled order for the playlist of [target].
      * If the cache is empty, it generates a new non-repeating random sequence.
      */
-    private fun getShuffleOrder(playlistSize: Int): List<Int> {
-        if (shuffledIndices == null || shuffledIndices!!.size != playlistSize) {
-            regenerateShuffleOrder(playlistSize)
+    private fun getShuffleOrder(
+        playlistSize: Int,
+        target: WallpaperTarget = WallpaperTarget.HOME
+    ): List<Int> {
+        val cached = shuffledIndicesMap[target]
+        if (cached == null || cached.size != playlistSize) {
+            regenerateShuffleOrder(playlistSize, target)
         }
-        return shuffledIndices ?: emptyList()
+        return shuffledIndicesMap[target] ?: emptyList()
     }
 
     /**
-     * Forces a new random sequence to be generated.
+     * Forces a new random sequence to be generated for [target].
      * Used when a shuffle sequence completes a full loop.
      */
-    fun regenerateShuffleOrder(playlistSize: Int) {
+    fun regenerateShuffleOrder(
+        playlistSize: Int,
+        target: WallpaperTarget = WallpaperTarget.HOME
+    ) {
         if (playlistSize > 0) {
-            shuffledIndices = (0 until playlistSize).shuffled()
+            shuffledIndicesMap[target] = (0 until playlistSize).shuffled()
         } else {
-            shuffledIndices = null
+            shuffledIndicesMap.remove(target)
         }
     }
 
@@ -101,8 +114,13 @@ class PlaylistManager(
      * If a video requires a visual change, the chunk ends, forcing the player to
      * hit a playback boundary so the renderer can safely apply the new settings.
      */
-    suspend fun getGaplessChunkUris(currentUri: String, playbackMode: PlaybackMode, playlistUris: List<String>? = null): List<String> {
-        val actualPlaylistUris = playlistUris ?: getPlaylistUris()
+    suspend fun getGaplessChunkUris(
+        currentUri: String,
+        playbackMode: PlaybackMode,
+        playlistUris: List<String>? = null,
+        target: WallpaperTarget = WallpaperTarget.HOME
+    ): List<String> {
+        val actualPlaylistUris = playlistUris ?: getPlaylistUris(target)
         if (actualPlaylistUris.isEmpty()) return emptyList()
 
         val chunkUris = mutableListOf<String>()
@@ -126,7 +144,7 @@ class PlaylistManager(
         if (currentIndex == -1) currentIndex = 0
 
         val sequenceOrder = if (playbackMode == PlaybackMode.SHUFFLE) {
-            getShuffleOrder(actualPlaylistUris.size)
+            getShuffleOrder(actualPlaylistUris.size, target)
         } else {
             (0 until actualPlaylistUris.size).toList()
         }
@@ -170,11 +188,16 @@ class PlaylistManager(
     }
 
     /**
-     * Returns the next URI in the playlist sequence.
+     * Returns the next URI in the playlist sequence for [target].
      * Handles linear looping and non-repeating shuffle advancement.
      */
-    suspend fun getNextUri(currentUri: String, playbackMode: PlaybackMode): String? {
-        val playlistUris = getPlaylistUris()
+    suspend fun getNextUri(
+        currentUri: String,
+        playbackMode: PlaybackMode,
+        target: WallpaperTarget = WallpaperTarget.HOME,
+        activeUriOverride: String? = null
+    ): String? {
+        val playlistUris = getPlaylistUris(target, activeUriOverride)
         if (playlistUris.isEmpty()) return null
 
         var currentIndex = playlistUris.indexOf(currentUri)
@@ -183,7 +206,7 @@ class PlaylistManager(
         // Determine the sequence. If SHUFFLE, use shuffle map. Otherwise, use linear.
         // This allows ONE_SHOT and LOOP to behave like LOOP_ALL when manually skipped.
         val sequenceOrder = if (playbackMode == PlaybackMode.SHUFFLE) {
-            getShuffleOrder(playlistUris.size)
+            getShuffleOrder(playlistUris.size, target)
         } else {
             (0 until playlistUris.size).toList()
         }
@@ -194,8 +217,8 @@ class PlaylistManager(
         if (nextPositionInSequence >= playlistUris.size) {
             // We reached the very end of the playlist sequence!
             if (playbackMode == PlaybackMode.SHUFFLE) {
-                regenerateShuffleOrder(playlistUris.size)
-                val newOrder = getShuffleOrder(playlistUris.size)
+                regenerateShuffleOrder(playlistUris.size, target)
+                val newOrder = getShuffleOrder(playlistUris.size, target)
                 return playlistUris[newOrder[0]]
             } else {
                 // Loop linear back to start (handles LOOP_ALL, LOOP, and ONE_SHOT skips)
@@ -211,7 +234,7 @@ class PlaylistManager(
      * @param settings The mutable list of settings to modify in-place.
      * @return True if a collapse occurred.
      */
-    fun collapseEmptyPages(settings: MutableList<org.maocide.undeadwallpaper.model.VideoSettings>): Boolean {
+    fun collapseEmptyPages(settings: MutableList<VideoSettings>): Boolean {
         var collapseOccurred = false
         val maxPage = settings.maxOfOrNull { it.page } ?: -1
         if (maxPage > 0) {

@@ -164,4 +164,8 @@
     <string name="undead_affects_strength_label" translatable="false">Affliction</string>
     <string name="undead_affects_haptics_label" translatable="false">Force Feedback</string>
     <string name="undead_affects_haptics_description">Vibration response upon physical contact.</string>
+
+    <!-- Screen Assignment Badges -->
+    <string name="badge_home_screen">HOME</string>
+    <string name="badge_lock_screen">LOCK</string>
 </resources>

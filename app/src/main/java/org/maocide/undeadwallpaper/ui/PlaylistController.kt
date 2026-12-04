@@ -25,6 +25,7 @@ import org.maocide.undeadwallpaper.event.WallpaperEvent
 import org.maocide.undeadwallpaper.event.WallpaperEventBus
 import org.maocide.undeadwallpaper.model.VideoSettings
 import org.maocide.undeadwallpaper.model.RecentFile
+import org.maocide.undeadwallpaper.model.WallpaperTarget
 import org.maocide.undeadwallpaper.utils.setSafeOnClickListener
 import java.io.File
 
@@ -181,14 +182,33 @@ class PlaylistController(
     private fun handlePlaylistItemRemoved(item: RecentFile) {
         val deletedUriString = Uri.fromFile(item.file).toString()
         val uiSelectedUriString = getActiveVideoUri()
-        val backgroundActiveUriString = preferencesManager.getActiveVideoUri()
+        val backgroundHomeUriString = preferencesManager.getActiveVideoUri(WallpaperTarget.HOME)
+        val backgroundLockUriString = preferencesManager.getActiveVideoUri(WallpaperTarget.LOCK)
+        val deletedPage = preferencesManager.getPlaylistSettings()
+            .find { it.fileName == item.file.name }?.page ?: currentPage
 
         recentFilesAdapter.onItemDismiss(item)
         videoFileManager.deleteVideoAndThumbnail(item.file)
         saveCurrentPlaylistOrder()
 
-        val wasActive =
-            (deletedUriString == uiSelectedUriString || deletedUriString == backgroundActiveUriString)
+        // If the deleted video was active on Lock Screen, advance Lock to another item on its slot or clear split state
+        if (backgroundLockUriString != null && deletedUriString == backgroundLockUriString) {
+            val nextLockSetting = preferencesManager.getPlaylistSettings().firstOrNull { it.page == deletedPage }
+            if (nextLockSetting != null && item.file.parentFile != null) {
+                val nextLockUri = Uri.fromFile(File(item.file.parentFile, nextLockSetting.fileName)).toString()
+                preferencesManager.saveActiveVideoUri(nextLockUri, WallpaperTarget.LOCK)
+                preferencesManager.saveAnchorVideoUri(nextLockUri, WallpaperTarget.LOCK)
+                WallpaperEventBus.emit(WallpaperEvent.VideoUriChanged(WallpaperTarget.LOCK))
+            } else {
+                preferencesManager.clearLockScreenConfig()
+                preferencesManager.setSplitWallpaperActive(false)
+                WallpaperEventBus.emit(WallpaperEvent.LockScreenModeChanged)
+                WallpaperEventBus.emit(WallpaperEvent.WallpaperApplied(WallpaperTarget.HOME, isSplit = false))
+            }
+        }
+
+        val wasHomeActive =
+            (deletedUriString == uiSelectedUriString || deletedUriString == backgroundHomeUriString)
 
         if (recentFilesAdapter.itemCount == 0) {
             engineSyncJob?.cancel()
@@ -197,7 +217,7 @@ class PlaylistController(
                 val reloadedNextItem = recentFilesAdapter.getItems().firstOrNull()
 
                 if (reloadedNextItem != null) {
-                    if (wasActive) {
+                    if (wasHomeActive) {
                         onVideoSelected(Uri.fromFile(reloadedNextItem.file), true)
                     } else {
                         WallpaperEventBus.emit(WallpaperEvent.PlaylistReordered)
@@ -206,25 +226,47 @@ class PlaylistController(
                     if (currentPage > 0) {
                         changePage(currentPage - 1, slideRight = false)
                     } else {
-                        preferencesManager.saveActiveVideoUri("")
+                        preferencesManager.clearActiveVideoUri(WallpaperTarget.HOME)
                         onEnsureDefaultVideo()
-                        val defaultUri = preferencesManager.getActiveVideoUri()
+                        val defaultUri = preferencesManager.getActiveVideoUri(WallpaperTarget.HOME)
                         if (defaultUri != null) {
                             onVideoSelected(defaultUri.toUri(), true)
                             loadRecentFiles()
                         }
                     }
                 }
+                updateScreenAssignmentsFromPrefs()
                 updatePaginationUI()
             }
         } else {
-            if (wasActive) {
+            if (wasHomeActive) {
                 val nextItem = recentFilesAdapter.getItems().first()
+                if (deletedUriString == backgroundHomeUriString && preferencesManager.isSplitWallpaperActive()) {
+                    val nextHomeUri = Uri.fromFile(nextItem.file).toString()
+                    preferencesManager.saveActiveVideoUri(nextHomeUri, WallpaperTarget.HOME)
+                    preferencesManager.saveAnchorVideoUri(nextHomeUri, WallpaperTarget.HOME)
+                    WallpaperEventBus.emit(WallpaperEvent.VideoUriChanged(WallpaperTarget.HOME))
+                }
                 onVideoSelected(Uri.fromFile(nextItem.file), true)
             } else {
                 WallpaperEventBus.emit(WallpaperEvent.PlaylistReordered)
             }
+            updateScreenAssignmentsFromPrefs()
             updatePaginationUI()
+        }
+    }
+
+    private fun updateScreenAssignmentsFromPrefs() {
+        updateScreenAssignments(
+            homeUri = preferencesManager.getActiveVideoUri(WallpaperTarget.HOME),
+            lockUri = preferencesManager.getActiveVideoUri(WallpaperTarget.LOCK),
+            splitActive = preferencesManager.isSplitWallpaperActive()
+        )
+    }
+
+    fun updateScreenAssignments(homeUri: String?, lockUri: String?, splitActive: Boolean) {
+        if (::recentFilesAdapter.isInitialized) {
+            recentFilesAdapter.updateScreenAssignments(homeUri, lockUri, splitActive)
         }
     }
 
@@ -247,6 +289,7 @@ class PlaylistController(
         recentFiles.addAll(filteredFiles)
 
         recentFilesAdapter.currentVideoUriString = getActiveVideoUri()
+        updateScreenAssignmentsFromPrefs()
 
         if (recentFiles.isEmpty()) {
             binding.recyclerViewRecentFiles.visibility = View.GONE

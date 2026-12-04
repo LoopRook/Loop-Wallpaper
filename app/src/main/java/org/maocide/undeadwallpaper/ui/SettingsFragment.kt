@@ -11,6 +11,7 @@ import org.maocide.undeadwallpaper.model.PlaybackMode
 import org.maocide.undeadwallpaper.model.StartTime
 import org.maocide.undeadwallpaper.model.StatusBarColor
 import org.maocide.undeadwallpaper.model.KineticEffectType
+import org.maocide.undeadwallpaper.model.WallpaperTarget
 import org.maocide.undeadwallpaper.event.WallpaperEvent
 import org.maocide.undeadwallpaper.event.WallpaperEventBus
 import org.maocide.undeadwallpaper.utils.FileLogger
@@ -61,6 +62,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 import androidx.media3.common.util.UnstableApi
+import java.io.File
 import kotlin.time.Duration.Companion.milliseconds
 
 /**
@@ -149,13 +151,18 @@ class SettingsFragment : Fragment() {
             coroutineScope = viewLifecycleOwner.lifecycleScope,
             fragmentManager = childFragmentManager,
             onVideoSelected = { uri, isManualTap ->
-                val isAlreadySelected = (sharedViewModel.selectedVideoUri == uri &&
-                        preferencesManager.getActiveVideoUri() == uri.toString())
+                val isSplit = preferencesManager.isSplitWallpaperActive()
+                val isAlreadySelected = if (isSplit) {
+                    sharedViewModel.selectedVideoUri == uri
+                } else {
+                    sharedViewModel.selectedVideoUri == uri &&
+                            preferencesManager.getActiveVideoUri(WallpaperTarget.HOME) == uri.toString()
+                }
                 val needsRecovery = videoPreviewController?.needsRecovery == true
 
                 if (!isAlreadySelected || needsRecovery) {
                     viewLifecycleOwner.lifecycleScope.launch {
-                        updateVideoSource(uri, forceChange = true, isManualTap = isManualTap)
+                        updateVideoSource(uri, forceChange = !isSplit, isManualTap = isManualTap)
                     }
                 }
                 if (isManualTap) {
@@ -169,7 +176,8 @@ class SettingsFragment : Fragment() {
                 ensureDefaultVideoExists()
             },
             getActiveVideoUri = {
-                sharedViewModel.selectedVideoUri?.toString() ?: preferencesManager.getActiveVideoUri()
+                sharedViewModel.selectedVideoUri?.toString()
+                    ?: preferencesManager.getActiveVideoUri(WallpaperTarget.HOME)
             }
         ).apply {
             setup()
@@ -198,9 +206,23 @@ class SettingsFragment : Fragment() {
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 WallpaperEventBus.events.collect { event ->
-                    if (event is WallpaperEvent.VideoSettingsChanged) {
-                        playlistController?.notifyDataSetChanged()
-                        videoPreviewController?.refreshTransforms(forceRedraw = true)
+                    when (event) {
+                        is WallpaperEvent.VideoSettingsChanged -> {
+                            playlistController?.notifyDataSetChanged()
+                            videoPreviewController?.refreshTransforms(forceRedraw = true)
+                        }
+
+                        is WallpaperEvent.WallpaperApplied -> {
+                            if (event.isSplit) {
+                                PreferencesManager.setPreSessionHomeUri(null)
+                            }
+                            refreshScreenAssignments()
+                        }
+
+                        is WallpaperEvent.LockScreenModeChanged,
+                        is WallpaperEvent.VideoUriChanged -> refreshScreenAssignments()
+
+                        else -> Unit
                     }
                 }
             }
@@ -218,13 +240,21 @@ class SettingsFragment : Fragment() {
 
     }
 
+    private fun refreshScreenAssignments() {
+        playlistController?.updateScreenAssignments(
+            homeUri = preferencesManager.getActiveVideoUri(WallpaperTarget.HOME),
+            lockUri = preferencesManager.getActiveVideoUri(WallpaperTarget.LOCK),
+            splitActive = preferencesManager.isSplitWallpaperActive()
+        )
+    }
+
     /**
      * Centralized function to handle setting or changing the video source.
      * This function ensures that whenever a new video is selected, the UI and
      * preferences are reset and updated correctly.
      *
      * @param uri The URI of the new video file.
-     * @param forceChange Weather to send a broadcast to the service to cause a video reload.
+     * @param forceChange Whether to save directly to Home preferences and notify the service.
      */
     private suspend fun updateVideoSource(uri: Uri, forceChange: Boolean, isManualTap: Boolean = false) {
         val currentTime = System.currentTimeMillis()
@@ -250,16 +280,17 @@ class SettingsFragment : Fragment() {
         // Save the preference and notify the service to reload the video from that value
         if (forceChange) {
             withContext(Dispatchers.IO) {
-                preferencesManager.saveActiveVideoUri(uri.toString())
-                preferencesManager.saveAnchorVideoUri(uri.toString())
+                preferencesManager.saveActiveVideoUri(uri.toString(), WallpaperTarget.HOME)
+                preferencesManager.saveAnchorVideoUri(uri.toString(), WallpaperTarget.HOME)
             }
-            WallpaperEventBus.emit(WallpaperEvent.VideoUriChanged)
+            WallpaperEventBus.emit(WallpaperEvent.VideoUriChanged(WallpaperTarget.HOME))
         }
+        refreshScreenAssignments()
     }
 
 
     private suspend fun ensureDefaultVideoExists() {
-        if (preferencesManager.getActiveVideoUri().isNullOrEmpty()) {
+        if (preferencesManager.getActiveVideoUri(WallpaperTarget.HOME).isNullOrEmpty()) {
             val preparingMessage = getString(R.string.preparing_assets)
             val defaultFileName = getString(R.string.default_video_filename)
             withLoadingOverlay(preparingMessage, cancellable = false) {
@@ -271,8 +302,8 @@ class SettingsFragment : Fragment() {
                             it.copy(displayName = defaultFileName, expectedFileSize = defaultFile.length())
                         }
                         val uri = Uri.fromFile(defaultFile)
-                        preferencesManager.saveActiveVideoUri(uri.toString())
-                        preferencesManager.saveAnchorVideoUri(uri.toString())
+                        preferencesManager.saveActiveVideoUri(uri.toString(), WallpaperTarget.HOME)
+                        preferencesManager.saveAnchorVideoUri(uri.toString(), WallpaperTarget.HOME)
                         uri
                     } else {
                         null
@@ -319,10 +350,19 @@ class SettingsFragment : Fragment() {
             }
 
             // Load Video Preview and set the video as selected
-            val savedUri = preferencesManager.getActiveVideoUri()
-            if (savedUri != null) {
-                // onResume() will handle actually creating ExoPlayer safely, updating video source
-                sharedViewModel.selectedVideoUri = savedUri.toUri()
+            val isSplit = preferencesManager.isSplitWallpaperActive()
+            val homeUri = preferencesManager.getActiveVideoUri(WallpaperTarget.HOME)
+            val lockUri = preferencesManager.getActiveVideoUri(WallpaperTarget.LOCK)
+            if (!isSplit) {
+                sharedViewModel.selectedVideoUri = homeUri?.toUri()
+                if (PreferencesManager.getPreSessionHomeUri() == null) {
+                    PreferencesManager.setPreSessionHomeUri(homeUri)
+                }
+            } else {
+                PreferencesManager.setPreSessionHomeUri(null)
+                if (sharedViewModel.selectedVideoUri == null) {
+                    sharedViewModel.selectedVideoUri = (homeUri ?: lockUri)?.toUri()
+                }
             }
 
             // Undead Affects
@@ -437,19 +477,20 @@ class SettingsFragment : Fragment() {
             preferencesManager.setPlaybackMode(newMode)
 
             // Forcing an update to current uri in case we switch back from playlist to single video.
-            // We use the adapter's highlighted URI to guarantee the background service plays
-            // the exact video the user is currently looking at in the UI list.
-            val highlightedUri = playlistController?.currentVideoUriString
-            if (!highlightedUri.isNullOrEmpty()) {
-                sharedViewModel.selectedVideoUri = highlightedUri.toUri()
-                preferencesManager.saveActiveVideoUri(highlightedUri)
-                preferencesManager.saveAnchorVideoUri(highlightedUri)
-            } else {
-                val currentSelectedUri =
-                    sharedViewModel.selectedVideoUri?.toString() ?: preferencesManager.getActiveVideoUri()
-                if (currentSelectedUri != null) {
-                    preferencesManager.saveActiveVideoUri(currentSelectedUri)
-                    preferencesManager.saveAnchorVideoUri(currentSelectedUri)
+            // When split mode is active, switching Playback Mode keeps the current Home/Lock assignments intact.
+            if (!preferencesManager.isSplitWallpaperActive()) {
+                val highlightedUri = playlistController?.currentVideoUriString
+                if (!highlightedUri.isNullOrEmpty()) {
+                    sharedViewModel.selectedVideoUri = highlightedUri.toUri()
+                    preferencesManager.saveActiveVideoUri(highlightedUri, WallpaperTarget.HOME)
+                    preferencesManager.saveAnchorVideoUri(highlightedUri, WallpaperTarget.HOME)
+                } else {
+                    val currentSelectedUri = sharedViewModel.selectedVideoUri?.toString()
+                        ?: preferencesManager.getActiveVideoUri(WallpaperTarget.HOME)
+                    if (currentSelectedUri != null) {
+                        preferencesManager.saveActiveVideoUri(currentSelectedUri, WallpaperTarget.HOME)
+                        preferencesManager.saveAnchorVideoUri(currentSelectedUri, WallpaperTarget.HOME)
+                    }
                 }
             }
 
@@ -777,9 +818,9 @@ class SettingsFragment : Fragment() {
                         // Update the current video (now that the file is in the adapter)
                         updateVideoSource(
                             savedFileUri,
-                            true,
+                            forceChange = !preferencesManager.isSplitWallpaperActive(),
                             isManualTap = true
-                        ) // Automatically set as active wallpaper
+                        ) // Automatically set as active wallpaper unless split mode is staging
 
                         // Notifies the service of a change in the playlist
                         WallpaperEventBus.emit(WallpaperEvent.PlaylistReordered)
@@ -889,23 +930,46 @@ class SettingsFragment : Fragment() {
     override fun onResume() {
         super.onResume()
         checkBatteryOptimization()
-        // Snapshot Sync: Pull the latest active video from the background service when the UI opens.
-        val activeUriString = preferencesManager.getActiveVideoUri()
-        if (!activeUriString.isNullOrEmpty()) {
-            val activeUri = activeUriString.toUri()
 
-            // If the UI is out of sync with the background service (e.g. from a gesture)
-            if (sharedViewModel.selectedVideoUri != activeUri) {
-                sharedViewModel.selectedVideoUri = activeUri
+        val isSplit = preferencesManager.isSplitWallpaperActive()
+        val homeUriString = preferencesManager.getActiveVideoUri(WallpaperTarget.HOME)
+        val lockUriString = preferencesManager.getActiveVideoUri(WallpaperTarget.LOCK)
 
-                // Update the adapter highlight
-                playlistController?.setActiveVideoUri(activeUriString)
+        if (!isSplit) {
+            if (PreferencesManager.getPreSessionHomeUri() == null) {
+                PreferencesManager.setPreSessionHomeUri(homeUriString)
+            }
+            // Snapshot Sync: Pull the latest active video from the background service when the UI opens.
+            if (!homeUriString.isNullOrEmpty()) {
+                val activeUri = homeUriString.toUri()
+
+                // If the UI is out of sync with the background service (e.g. from a gesture)
+                if (sharedViewModel.selectedVideoUri != activeUri) {
+                    sharedViewModel.selectedVideoUri = activeUri
+
+                    // Update the adapter highlight
+                    playlistController?.setActiveVideoUri(homeUriString)
+                }
+            }
+        } else {
+            PreferencesManager.setPreSessionHomeUri(null)
+            val currentSelected = sharedViewModel.selectedVideoUri
+            val currentPath = currentSelected?.path
+            val isCurrentValid = currentPath != null && File(currentPath).let { it.exists() && it.isFile }
+            if (!isCurrentValid) {
+                val fallbackUri = (homeUriString ?: lockUriString)?.toUri()
+                sharedViewModel.selectedVideoUri = fallbackUri
+                playlistController?.setActiveVideoUri(fallbackUri?.toString())
+            } else {
+                playlistController?.setActiveVideoUri(currentSelected.toString())
             }
         }
 
+        playlistController?.updateScreenAssignments(homeUriString, lockUriString, isSplit)
+
         // Resume playback or initialize the player if it doesn't exist
         val targetUri = sharedViewModel.selectedVideoUri
-            ?: preferencesManager.getActiveVideoUri()?.toUri()
+            ?: homeUriString?.toUri()
         videoPreviewController?.onResume(targetUri)
 
         updateActionBarTitle()
@@ -945,6 +1009,13 @@ class SettingsFragment : Fragment() {
         // Aggressively release resources when the settings screen is not active
         // This frees up the decoder and GL context for the actual wallpaper service
         videoPreviewController?.onPause()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!sharedViewModel.isLaunchingWallpaperPicker && !preferencesManager.isSplitWallpaperActive()) {
+            PreferencesManager.setPreSessionHomeUri(null)
+        }
     }
 
 }

@@ -7,8 +7,10 @@ import org.maocide.undeadwallpaper.R
 import org.maocide.undeadwallpaper.data.PreferencesManager
 import org.maocide.undeadwallpaper.event.WallpaperEvent
 import org.maocide.undeadwallpaper.event.WallpaperEventBus
+import org.maocide.undeadwallpaper.model.WallpaperTarget
 import org.maocide.undeadwallpaper.service.UndeadWallpaperService
 
+import android.app.Activity
 import android.app.WallpaperManager
 import android.content.ComponentName
 import android.content.Intent
@@ -26,6 +28,7 @@ import android.view.Display
 import android.view.Menu
 import android.view.MenuItem
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
@@ -38,6 +41,8 @@ import androidx.core.net.toUri
 import androidx.core.view.doOnLayout
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -51,6 +56,21 @@ class MainActivity : AppCompatActivity() {
     private val keyDebouncer = SafeKeyDebouncer(debounceMs = 300L)
 
     private lateinit var tombstoneController: TombstoneController
+    private var clearStagedPreviewJob: Job? = null
+
+    private val wallpaperPickerLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            sharedViewModel.isLaunchingWallpaperPicker = false
+            clearStagedPreviewJob?.cancel()
+            if (result.resultCode == Activity.RESULT_CANCELED) {
+                PreferencesManager.setStagedPreviewUri(null)
+            } else {
+                clearStagedPreviewJob = lifecycleScope.launch {
+                    delay(1500L)
+                    PreferencesManager.setStagedPreviewUri(null)
+                }
+            }
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -80,9 +100,15 @@ class MainActivity : AppCompatActivity() {
                 val videoUri = getValidWallpaperUri()
 
                 if (videoUri != null) {
-                    preferencesManager.saveActiveVideoUri(videoUri.toString())
-                    preferencesManager.saveAnchorVideoUri(videoUri.toString())
-                    WallpaperEventBus.emit(WallpaperEvent.VideoUriChanged)
+                    clearStagedPreviewJob?.cancel()
+                    val uriString = videoUri.toString()
+                    PreferencesManager.setStagedPreviewUri(uriString)
+
+                    if (!preferencesManager.isSplitWallpaperActive() && Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        preferencesManager.saveActiveVideoUri(uriString, WallpaperTarget.HOME)
+                        preferencesManager.saveAnchorVideoUri(uriString, WallpaperTarget.HOME)
+                        WallpaperEventBus.emit(WallpaperEvent.VideoUriChanged(WallpaperTarget.HOME))
+                    }
 
                     if (tombstoneController.isBroken) {
                         Snackbar.make(
@@ -162,8 +188,10 @@ class MainActivity : AppCompatActivity() {
             ComponentName(this@MainActivity, UndeadWallpaperService::class.java)
         )
         try {
-            startActivity(intent)
+            sharedViewModel.isLaunchingWallpaperPicker = true
+            wallpaperPickerLauncher.launch(intent)
         } catch (_: Exception) {
+            sharedViewModel.isLaunchingWallpaperPicker = false
             Toast.makeText(
                 this@MainActivity,
                 getString(R.string.error_device_not_supported),
@@ -174,7 +202,7 @@ class MainActivity : AppCompatActivity() {
 
     private suspend fun getValidWallpaperUri(): Uri? = withContext(Dispatchers.IO) {
         val uri = sharedViewModel.selectedVideoUri
-            ?: preferencesManager.getActiveVideoUri()?.toUri()
+            ?: preferencesManager.getActiveVideoUri(WallpaperTarget.HOME)?.toUri()
         val path = uri?.path ?: return@withContext null
         val file = File(path)
         if (file.exists() && file.isFile) uri else null
